@@ -845,9 +845,13 @@ local function RenderMap(c, track)
     for i = 1, #vis do
         local m = vis[i]
         local instTag = DS.Data.GetInstanceTag(m.instanceType):lower()
+        local clsES = (DS.Data.CLASSES[(m.class or ""):upper()] and DS.Data.CLASSES[(m.class or ""):upper()].es or ""):lower()
+        local clsEN = (DS.Data.CLASSES[(m.class or ""):upper()] and DS.Data.CLASSES[(m.class or ""):upper()].en or ""):lower()
         if q == "" or m.name:lower():find(q, 1, true)
             or DS.Data.ZoneMatchesSearch(m.mapID, m.zoneText or "", q)
-            or (instTag ~= "" and instTag:find(q, 1, true)) then
+            or (instTag ~= "" and instTag:find(q, 1, true))
+            or (clsES ~= "" and clsES:find(q, 1, true))
+            or (clsEN ~= "" and clsEN:find(q, 1, true)) then
             list[#list + 1] = m
         end
     end
@@ -870,15 +874,17 @@ local function RenderMap(c, track)
         local col = (idx - 1) % 2
         local row = math.floor((idx - 1) / 2)
         local rInfo = DS.GetRankInfo(m.rankLvl)
+        local clsHex = DS.Data.GetClassHex(m.class)
+        local clsName = DS.Data.GetClassName(m.class)
         local isInstanced = (m.instanceType and m.instanceType ~= "" and m.instanceType ~= "none")
         local canFocusMap = (not isInstanced) and ((m.mapID or 0) > 0)
-        local card = track(DS.UI.CreateCard(c, 310, 62, m.inCombat and DS.COLORS.CRIMSON_BRIGHT or DS.COLORS.BORDER))
-        card:SetPoint("TOPLEFT", col * 322, y - row * 68)
+        local card = track(DS.UI.CreateCard(c, 310, 70, m.inCombat and DS.COLORS.CRIMSON_BRIGHT or DS.COLORS.BORDER))
+        card:SetPoint("TOPLEFT", col * 322, y - row * 76)
 
         local rIcon = DS.GetRankIconMarkup(m.rankLvl, 14)
-        local nLbl = DS.UI.CreateLabel(card, string.format("%s  |c%s%s|r", rIcon, DS.Data.GetClassHex(m.class), m.name), 11, DS.COLORS.BONE, "LEFT")
+        local nLbl = DS.UI.CreateLabel(card, string.format("%s  |c%s%s|r", rIcon, clsHex, m.name), 11, DS.COLORS.BONE, "LEFT")
         nLbl:SetWidth(214)
-        nLbl:SetPoint("TOPLEFT", 10, -10)
+        nLbl:SetPoint("TOPLEFT", 10, -9)
 
         if canFocusMap then
             local mBtn = DS.UI.CreateButton(card, "Map (M)", 58, 20, "ghost", function()
@@ -889,14 +895,18 @@ local function RenderMap(c, track)
             local tag = DS.Data.GetInstanceTag(m.instanceType)
             if tag == "" then tag = DS.T("Instancia", "Instance") end
             local iLbl = DS.UI.CreateLabel(card, "[" .. tag .. "]", 10, DS.COLORS.PURPLE, "RIGHT")
-            iLbl:SetPoint("TOPRIGHT", -10, -11)
+            iLbl:SetPoint("TOPRIGHT", -10, -10)
         end
+
+        local clsPart = (clsName ~= "") and ("  ·  |c" .. clsHex .. clsName .. "|r") or ""
+        local metaLbl = DS.UI.CreateLabel(card, string.format("|c%s[%s]|r%s", rInfo.hex, rInfo.name, clsPart), 10, DS.COLORS.STEEL_DIM, "LEFT")
+        metaLbl:SetWidth(290)
+        metaLbl:SetPoint("TOPLEFT", 10, -29)
 
         local hasCoords = canFocusMap and (((m.x or 0) > 0) or ((m.y or 0) > 0))
         local coordStr = hasCoords and string.format(" (%.1f, %.1f)", m.x or 0, m.y or 0) or ""
         local zoneDisplay = DS.Data.GetZoneName(m.mapID, m.zoneText)
-        local zLbl = DS.UI.CreateLabel(card, string.format("|c%s[%s]|r · %s%s",
-            rInfo.hex, rInfo.name, zoneDisplay, coordStr), 10, DS.COLORS.STEEL_DIM, "LEFT")
+        local zLbl = DS.UI.CreateLabel(card, zoneDisplay .. coordStr, 10, DS.COLORS.STEEL_DIM, "LEFT")
         zLbl:SetWidth(290)
         zLbl:SetPoint("BOTTOMLEFT", 10, 9)
     end

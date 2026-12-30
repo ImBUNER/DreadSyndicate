@@ -246,7 +246,8 @@ function DS.Map.RefreshWorldMapPins()
             pin:SetPoint("CENTER", canvas, "TOPLEFT", (m.x / 100) * cw, -(m.y / 100) * ch)
             local titles = DS.Infamy and DS.Infamy.GetPlayerTitles and DS.Infamy.GetPlayerTitles(m.name) or {}
             local titleStr = (#titles > 0) and (" · " .. titles[1]) or ""
-            pin.tipTitle = m.name .. " (" .. rInfo.name .. ")"
+            local clsName = DS.Data.GetClassName(m.class)
+            pin.tipTitle = m.name .. " · " .. rInfo.name .. (clsName ~= "" and (" (" .. clsName .. ")") or "")
             pin.tipSub = string.format("%s (%.1f, %.1f)%s",
                 DS.Data.GetZoneName(m.mapID, m.zoneText), m.x, m.y,
                 titleStr
