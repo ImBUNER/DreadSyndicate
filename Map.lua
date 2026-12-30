@@ -247,9 +247,8 @@ function DS.Map.RefreshWorldMapPins()
             local titles = DS.Infamy and DS.Infamy.GetPlayerTitles and DS.Infamy.GetPlayerTitles(m.name) or {}
             local titleStr = (#titles > 0) and (" · " .. titles[1]) or ""
             pin.tipTitle = m.name .. " (" .. rInfo.name .. ")"
-            pin.tipSub = string.format("%s (%.1f, %.1f)%s%s",
+            pin.tipSub = string.format("%s (%.1f, %.1f)%s",
                 DS.Data.GetZoneName(m.mapID, m.zoneText), m.x, m.y,
-                m.layerID > 0 and (" · Layer #" .. m.layerID) or "",
                 titleStr
             )
             pin:Show()
@@ -278,13 +277,15 @@ end
 local mapFrame = _G.CreateFrame("Frame", "DreadSyndicateMapFrame")
 mapFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 mapFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+mapFrame:RegisterEvent("ZONE_CHANGED")
 mapFrame:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_REGEN_ENABLED" and queuedMapOpen then
         local targetMap = queuedMapOpen
         queuedMapOpen = nil
         OpenMapSafe(targetMap)
-    elseif event == "ZONE_CHANGED_NEW_AREA" then
+    elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" then
         DS.Map.BroadcastPosition()
+        DS.FireCallback("ZONE_UPDATED")
     end
 end)
 

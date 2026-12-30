@@ -5,10 +5,14 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.13"
+DS.VERSION = "1.0.14"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
+
+_G.BINDING_HEADER_DREADSYNDICATE = "Dread Syndicate"
+_G.BINDING_NAME_DREADSYNDICATE_TOGGLE = "Abrir / Cerrar Panel (Toggle Window)"
+_G.BINDING_NAME_DREADSYNDICATE_SOS = "Baliza SOS (Open-World SOS Beacon)"
 
 function DS.CompareVersions(vA, vB)
     local a = DS.Trim(DS.SafeStr(vA, ""))

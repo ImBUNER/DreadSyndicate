@@ -734,7 +734,7 @@ end
 
 local function BuildMiniHUD()
     if miniHudFrame then return miniHudFrame end
-    local f = DS.UI.CreatePanel("DreadSyndicateMiniHUD", _G.UIParent, 210, 32, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON_BORDER, 1)
+    local f = DS.UI.CreatePanel("DreadSyndicateMiniHUD", _G.UIParent, 236, 32, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON_BORDER, 1)
     f:SetPoint("TOP", _G.UIParent, "TOP", 0, -40)
     f:SetMovable(true)
     f:EnableMouse(true)
@@ -755,13 +755,30 @@ local function BuildMiniHUD()
     emb:SetPoint("CENTER")
     openBtn:SetScript("OnClick", function() DS.FireCallback("TOGGLE_MAIN_FRAME") end)
 
-    f.layerLbl = DS.UI.CreateLabel(f, "Layer --", 10, DS.COLORS.GOLD, "LEFT")
-    f.layerLbl:SetPoint("LEFT", openBtn, "RIGHT", 6, 0)
+    f.zoneLbl = DS.UI.CreateLabel(f, "Dread Syndicate", 10, DS.COLORS.GOLD, "LEFT")
+    f.zoneLbl:SetWidth(136)
+    f.zoneLbl:SetPoint("LEFT", openBtn, "RIGHT", 6, 0)
 
     f.sosBtn = DS.UI.CreateButton(f, "SOS", 54, 22, "crimson", function()
         if DS.Bounties and DS.Bounties.TriggerSOS then DS.Bounties.TriggerSOS() end
     end)
     f.sosBtn:SetPoint("RIGHT", -5, 0)
+    f.sosBtn:SetScript("OnEnter", function(self)
+        if not _G.GameTooltip then return end
+        _G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        _G.GameTooltip:SetText(DS.T("Baliza SOS del Sindicato", "Syndicate SOS Beacon"), 0.94, 0.78, 0.35)
+        local rem = DS.Bounties and DS.Bounties.GetSOSCooldownRemaining and DS.Bounties.GetSOSCooldownRemaining() or 0
+        if rem > 0 then
+            _G.GameTooltip:AddLine(DS.T("Enfriamiento: " .. rem .. "s", "Cooldown: " .. rem .. "s"), 0.85, 0.30, 0.30, true)
+        else
+            _G.GameTooltip:AddLine(DS.T("Disponible en Mundo Abierto (antes, durante o tras morir).", "Available in Open World (before, during, or after death)."), 0.85, 0.82, 0.77, true)
+        end
+        _G.GameTooltip:AddLine(DS.T("Macro / Tecla: /ds sos  (Esc -> Teclas -> Dread Syndicate)", "Macro / Keybind: /ds sos  (Esc -> Keybindings -> Dread Syndicate)"), 0.54, 0.52, 0.50, true)
+        _G.GameTooltip:Show()
+    end)
+    f.sosBtn:SetScript("OnLeave", function()
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
+    end)
 
     miniHudFrame = f
     return f
@@ -771,7 +788,12 @@ function DS.Overlays.RefreshHUD()
     if not DS.db then return end
     local f = BuildMiniHUD()
     if DS.db.config.showHud and DS.IsMember() then
-        f.layerLbl:SetText(DS.player.layerID and ("Layer #" .. DS.player.layerID) or "Dread Syn.")
+        local mapID, _, _, zoneText = DS.Data.GetCurrentPlayerLocation()
+        local zName = DS.Data.GetZoneName(mapID, zoneText)
+        if not zName or zName == "" or zName == "Unknown" or zName == "Desconocida" then
+            zName = "Dread Syndicate"
+        end
+        f.zoneLbl:SetText(zName)
         f:Show()
     else
         f:Hide()
@@ -825,7 +847,9 @@ DS.RegisterCallback("EXECUTION_CERTIFICATE", function(cert) DS.Overlays.ShowExec
 DS.RegisterCallback("SHOW_GRADUATION", function(data) DS.Overlays.ShowCeremony(data) end)
 DS.RegisterCallback("LAYER_INVITE_PROMPT", function(info) DS.Overlays.ShowLayerInvitePrompt(info) end)
 DS.RegisterCallback("HUD_TOGGLE", function() DS.Overlays.RefreshHUD() end)
-DS.RegisterCallback("LAYER_UPDATED", function() DS.Overlays.RefreshHUD() end)
+DS.RegisterCallback("ZONE_UPDATED", function() DS.Overlays.RefreshHUD() end)
+DS.RegisterCallback("ENTERING_WORLD", function() DS.Overlays.RefreshHUD() end)
+DS.RegisterCallback("LANG_CHANGED", function() DS.Overlays.RefreshHUD() end)
 DS.RegisterCallback("CORE_LOGIN", function() DS.Overlays.RefreshHUD() end)
 DS.RegisterCallback("OPEN_ONBOARDING", function(force)
     if force then DS.Overlays.ShowOnboarding(1, false) end
@@ -860,10 +884,12 @@ end)
 
 DS.RegisterCallback("SOS_ALERT", function(sos)
     local zName = DS.Data.GetZoneName(sos.mapID, sos.zoneText)
+    local hasCoords = ((sos.x or 0) > 0) or ((sos.y or 0) > 0)
+    local locLine = hasCoords and (zName .. string.format(" (%.1f, %.1f)", sos.x or 0, sos.y or 0)) or zName
     DS.Overlays.ShowBanner(
         "SOS · " .. sos.player,
-        zName .. string.format(" (%.1f, %.1f)", sos.x or 0, sos.y or 0),
-        sos.layerID > 0 and ("Layer #" .. sos.layerID) or "",
+        locLine,
+        DS.T("Refuerzos solicitados en mundo abierto", "Open-world reinforcements requested"),
         DS.COLORS.CRIMSON_BRIGHT,
         DS.T("Ver Mapa", "Open Map"),
         function() DS.Map.FocusLocation(sos.mapID, sos.x, sos.y, "SOS: " .. sos.player, false) end

@@ -1,0 +1,12 @@
+<Bindings>
+    <Binding name="DREADSYNDICATE_TOGGLE" header="DREADSYNDICATE" category="ADDONS">
+        if DreadSyndicate and DreadSyndicate.FireCallback then
+            DreadSyndicate.FireCallback("TOGGLE_MAIN_FRAME")
+        end
+    </Binding>
+    <Binding name="DREADSYNDICATE_SOS" category="ADDONS">
+        if DreadSyndicate and DreadSyndicate.Bounties and DreadSyndicate.Bounties.TriggerSOS then
+            DreadSyndicate.Bounties.TriggerSOS()
+        end
+    </Binding>
+</Bindings>

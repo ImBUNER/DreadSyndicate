@@ -511,8 +511,7 @@ local function RenderBounties(c, track)
 
             local zName = DS.Data.GetZoneName(b.mapID)
             local coords = (b.x and b.x > 0) and string.format(" (%.1f, %.1f)", b.x, b.y) or ""
-            local layerStr = (b.layerID and b.layerID > 0) and (" · Layer #" .. b.layerID) or ""
-            local locLbl = DS.UI.CreateLabel(card, zName .. coords .. layerStr, 10, DS.COLORS.STEEL_DIM, "LEFT")
+            local locLbl = DS.UI.CreateLabel(card, zName .. coords, 10, DS.COLORS.STEEL_DIM, "LEFT")
             locLbl:SetPoint("TOPLEFT", 10, -45)
 
             if b.kind == "BOUNTY" then
@@ -868,10 +867,9 @@ local function RenderMap(c, track)
 
         local hasCoords = canFocusMap and (((m.x or 0) > 0) or ((m.y or 0) > 0))
         local coordStr = hasCoords and string.format(" (%.1f, %.1f)", m.x or 0, m.y or 0) or ""
-        local layerStr = (canFocusMap and m.layerID and m.layerID > 0) and (" · L#" .. m.layerID) or ""
         local zoneDisplay = DS.Data.GetZoneName(m.mapID, m.zoneText)
-        local zLbl = DS.UI.CreateLabel(card, string.format("|c%s[%s]|r · %s%s%s",
-            rInfo.hex, rInfo.name, zoneDisplay, coordStr, layerStr), 10, DS.COLORS.STEEL_DIM, "LEFT")
+        local zLbl = DS.UI.CreateLabel(card, string.format("|c%s[%s]|r · %s%s",
+            rInfo.hex, rInfo.name, zoneDisplay, coordStr), 10, DS.COLORS.STEEL_DIM, "LEFT")
         zLbl:SetWidth(290)
         zLbl:SetPoint("BOTTOMLEFT", 10, 9)
     end
@@ -1430,7 +1428,7 @@ function DS.MainFrame.Refresh()
     else
         f.subInfo:SetText(DS.T("Portal Público Externo · ", "External Public Portal · ") .. DS.player.name)
     end
-    f.layerBadge:SetText(DS.player.layerID and ("Layer #" .. DS.player.layerID) or ("v" .. DS.VERSION))
+    f.layerBadge:SetText("v" .. DS.VERSION)
 
     -- Rebuild Sidebar
     DS.UI.ClearChildren(f.sidebar)

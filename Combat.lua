@@ -46,29 +46,10 @@ function DS.Combat.IsInDuel()
     return DS.player.inDuel or (DS.Now() < duelGraceUntil)
 end
 
--- Extract WoW Server Layer / ZoneUID from Creature/Vehicle NPC GUID (Plan B Layer Net)
--- Format: "Creature-0-ServerID-InstanceID-ZoneUID-NpcID-SpawnUID"
+-- WoW Forever 1.60.1+ hotfix obfuscates ServerID/ZoneUID in Creature/NPC GUIDs,
+-- so no addon can read a real shared realm-wide layer number. Kept as no-op to avoid fake numbers.
 function DS.Combat.InspectLayerFromUnit(unit)
-    if not _G.UnitGUID then return end
-    local guid = _G.UnitGUID(unit)
-    if not guid or DS.IsSecret(guid) then return end
-    local s = DS.SafeStr(guid, "")
-    local unitType, _, _, _, zoneUID = s:match("^([^%-]+)%-(%d+)%-(%d+)%-(%d+)%-(%d+)")
-    if (unitType == "Creature" or unitType == "Vehicle") and zoneUID then
-        local lid = tonumber(zoneUID)
-        if lid and lid > 0 then
-            local shortLayer = (lid % 99) + 1
-            if DS.player.layerID ~= shortLayer then
-                DS.player.layerID = shortLayer
-                DS.player.rawLayerUID = lid
-                if DS.db and DS.IsMember() then
-                    local rec = DS.EnsureMemberRecord(DS.player.name)
-                    if rec then rec.layerID = shortLayer end
-                end
-                DS.FireCallback("LAYER_UPDATED", shortLayer, lid)
-            end
-        end
-    end
+    return nil
 end
 
 -- Safely inspect a unit token for enemy player tracking (100% Secret-Value guarded)

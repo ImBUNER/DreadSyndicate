@@ -313,32 +313,45 @@ function DS.Bounties.RequestPlanALayer(bountyId)
     return false
 end
 
-function DS.Bounties.FindGuildmateOnLayer(layerID)
-    if not layerID or layerID <= 0 or not DS.db then return nil end
+function DS.Bounties.FindGuildmateInZone(mapID)
+    if not mapID or mapID <= 0 or not DS.db then return nil end
+    -- Check live Radar coords first, then member roster fallback
+    if DS.Map and DS.Map.liveCoords then
+        for name, info in pairs(DS.Map.liveCoords) do
+            if not DS.IsSamePlayer(name, DS.player.name) and info.mapID == mapID then
+                return name
+            end
+        end
+    end
     for name, rec in pairs(DS.db.members) do
-        if not DS.IsSamePlayer(name, DS.player.name) and rec.online and rec.layerID == layerID then
+        if not DS.IsSamePlayer(name, DS.player.name) and rec.online and rec.zoneID == mapID then
             return name
         end
     end
     return nil
 end
 
+function DS.Bounties.FindGuildmateOnLayer(layerID)
+    return DS.Bounties.FindGuildmateInZone(layerID)
+end
+
 function DS.Bounties.RequestPlanBLayer(bountyId)
     for i = 1, #DS.db.bounties do
         local b = DS.db.bounties[i]
         if b.id == bountyId then
-            local targetLayer = b.layerID or 0
-            local helper = DS.Bounties.FindGuildmateOnLayer(targetLayer)
-            DS.Comm.SendGuild("LAY_GLD", { b.id, DS.player.name, tostring(targetLayer), helper or "" }, 10)
+            local targetMap = b.mapID or 0
+            local zName = DS.Data.GetZoneName(targetMap)
+            local helper = DS.Bounties.FindGuildmateInZone(targetMap)
+            DS.Comm.SendGuild("LAY_GLD", { b.id, DS.player.name, tostring(targetMap), helper or "" }, 10)
             if helper then
                 DS.Print(DS.T(
-                    "Plan B: salto a Capa #" .. targetLayer .. " solicitado a " .. helper .. ".",
-                    "Plan B: jump to Layer #" .. targetLayer .. " requested from " .. helper .. "."
+                    "Plan B: invitación de capa en " .. zName .. " solicitada a " .. helper .. ".",
+                    "Plan B: layer invite in " .. zName .. " requested from " .. helper .. "."
                 ))
             else
                 DS.Print(DS.T(
-                    "Plan B difundido a la hermandad buscando Capa #" .. targetLayer .. ".",
-                    "Plan B broadcast to guild searching for Layer #" .. targetLayer .. "."
+                    "Plan B difundido a la hermandad buscando hermano en " .. zName .. ".",
+                    "Plan B broadcast to guild searching for a guildmate in " .. zName .. "."
                 ))
             end
             return true, helper
@@ -434,28 +447,64 @@ function DS.Bounties.CompleteTarget(bountyId, killerName, isDuo, mapID, x, y)
 end
 
 -- ============================================================================
--- SOS Anti-Panic Combat Beacon
+-- SOS Open-World Beacon (Anytime in Open World; Blocked in Capitals & Instances)
 -- ============================================================================
+
+local SAFE_CAPITAL_MAPS = {
+    [1453] = true, -- Stormwind
+    [1454] = true, -- Orgrimmar
+    [1455] = true, -- Ironforge
+    [1456] = true, -- Thunder Bluff
+    [1457] = true, -- Darnassus
+    [1458] = true, -- Undercity
+}
+
+function DS.Bounties.GetSOSCooldownRemaining()
+    local cd = (DS.db and DS.db.config and DS.db.config.sosCooldownSec) or 300
+    local elapsed = DS.Now() - (lastSosAt or 0)
+    if lastSosAt > 0 and elapsed < cd then
+        return math.max(0, cd - elapsed)
+    end
+    return 0
+end
 
 function DS.Bounties.TriggerSOS()
     if not DS.IsMember() then return false end
     local now = DS.Now()
-    local cd = (DS.db.config and DS.db.config.sosCooldownSec) or 300
-    if (now - lastSosAt) < cd then
-        local rem = cd - (now - lastSosAt)
+    local rem = DS.Bounties.GetSOSCooldownRemaining()
+    if rem > 0 then
         DS.Print(DS.T("SOS en enfriamiento (" .. rem .. "s).", "SOS on cooldown (" .. rem .. "s)."))
         return false
     end
+
     local inCombat = _G.InCombatLockdown and DS.SafeBool(_G.InCombatLockdown(), false) or false
-    if not inCombat and not DS.db.config.debug then
-        DS.Print(DS.T("SOS Anti-Pánico: solo disponible en combate activo.", "Anti-Panic SOS: only available during active combat."))
+    local isDebug = DS.db and DS.db.config and DS.db.config.debug
+    local mapID, x, y, zoneText, instanceType = DS.Data.GetCurrentPlayerLocation()
+
+    -- Block inside dungeons, raids, BGs, arenas
+    if (instanceType and instanceType ~= "" and instanceType ~= "none") and not isDebug then
+        DS.Print(DS.T(
+            "SOS solo está disponible en Mundo Abierto (no en mazmorras ni BGs).",
+            "SOS is only available in the Open World (not in dungeons or BGs)."
+        ))
         return false
     end
+
+    -- Block in safe sanctuary / capital cities unless actively in combat (e.g., city defense)
+    local pvpType = _G.GetZonePVPInfo and DS.SafeStr(_G.GetZonePVPInfo(), ""):lower() or ""
+    local isSafeCity = (pvpType == "sanctuary") or (SAFE_CAPITAL_MAPS[mapID] == true)
+    if isSafeCity and not inCombat and not isDebug then
+        DS.Print(DS.T(
+            "SOS desactivado en ciudades capitales/zonas seguras fuera de combate.",
+            "SOS is disabled in safe capital cities/sanctuaries while out of combat."
+        ))
+        return false
+    end
+
     lastSosAt = now
-    local mapID, x, y, zoneText = DS.Data.GetCurrentPlayerLocation()
     DS.Comm.SendGuild("SOS", {
         DS.player.name, tostring(DS.player.rankLvl), tostring(mapID), tostring(x), tostring(y),
-        tostring(DS.player.layerID or 0), zoneText,
+        "0", zoneText,
     })
     DS.Print(DS.T("¡BALIZA SOS ENVIADA AL SINDICATO!", "SOS BEACON SENT TO THE SYNDICATE!"))
     return true
@@ -568,14 +617,15 @@ end)
 
 DS.Comm.Register("LAY_GLD", function(fields, sender)
     local reqHunter = fields[2] or sender
-    local layerID = tonumber(fields[3]) or 0
+    local targetMap = tonumber(fields[3]) or 0
     local preferred = fields[4] or ""
-    if reqHunter == DS.player.name then return end
-    if (preferred ~= "" and preferred == DS.player.name) or (layerID > 0 and DS.player.layerID == layerID) then
+    if DS.IsSamePlayer(reqHunter, DS.player.name) then return end
+    local myMap = DS.Data.GetCurrentPlayerLocation()
+    if (preferred ~= "" and DS.IsSamePlayer(preferred, DS.player.name)) or (targetMap > 0 and myMap == targetMap) then
         DS.FireCallback("LAYER_INVITE_PROMPT", {
             bountyId = fields[1],
             hunter = reqHunter,
-            layerID = layerID,
+            mapID = targetMap,
             plan = "B",
         })
     end
@@ -610,7 +660,7 @@ DS.Comm.Register("CL_STAT", function(fields)
 end)
 
 DS.Comm.Register("SOS", function(fields, sender)
-    if not DS.IsMember() or sender == DS.player.name then return end
+    if not DS.IsMember() or DS.IsSamePlayer(sender, DS.player.name) then return end
     if DS.Now() < sosMutedUntil then return end
     local sos = {
         player = fields[1] or sender,
@@ -618,7 +668,7 @@ DS.Comm.Register("SOS", function(fields, sender)
         mapID = tonumber(fields[3]) or 0,
         x = tonumber(fields[4]) or 0,
         y = tonumber(fields[5]) or 0,
-        layerID = tonumber(fields[6]) or 0,
+        layerID = 0,
         zoneText = fields[7] or "",
         ts = DS.Now(),
     }
