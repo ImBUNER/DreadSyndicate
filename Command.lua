@@ -265,7 +265,7 @@ function DS.Command.SubmitFeedback(category, text)
         DS.FireCallback("COMMAND_UPDATED")
     else
         -- Silent addon WHISPER directly to Dread Lord (zero /w chat message)
-        DS.Comm.SendWhisper("Discarded", "GM_FB", {
+        DS.Comm.SendWhisper(DS.GetGMName(), "GM_FB", {
             item.id, item.category, item.sender, tostring(item.senderRank), item.text, item.diag,
         })
     end

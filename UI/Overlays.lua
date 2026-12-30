@@ -201,6 +201,14 @@ function DS.Overlays.ShowOnboarding(step, readOnlyOath)
                 DS.char.oathSignedAt = DS.Now()
                 DS.char.oathVersion = DS.OATH_VERSION
                 DS.char.onboardingDone = true
+                if DS.Comm and DS.Comm.SendGuild then
+                    DS.Comm.SendGuild("OATH_ACK", {
+                        DS.VERSION,
+                        tostring(DS.player.rankLvl),
+                        tostring(DS.player.level),
+                        DS.player.class,
+                    })
+                end
                 PlayDreadSound(888)
                 f:Hide()
                 DS.FireCallback("OATH_SIGNED")

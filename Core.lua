@@ -5,7 +5,7 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.12"
+DS.VERSION = "1.0.13"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
@@ -501,6 +501,18 @@ function DS.IsGM()
     return DS.player.rankLvl == 0 or DS.player.name:lower():sub(1, 9) == "discarded"
 end
 
+function DS.GetGMName()
+    if DS.IsGM() and DS.player and DS.player.name and DS.player.name ~= "Unknown" then
+        return DS.player.name
+    end
+    if DS.db and DS.db.members then
+        for name, rec in pairs(DS.db.members) do
+            if rec.rankLvl == 0 then return name end
+        end
+    end
+    return "Discarded Namtar"
+end
+
 function DS.CanSeeOnMap(viewerRank, targetRank)
     if viewerRank == nil or targetRank == nil then return false end
     if viewerRank == 7 and targetRank == 7 then
@@ -547,6 +559,13 @@ local function MergeMemberStats(dst, src)
     if (dst.version or "") == "" and (src.version or "") ~= "" then dst.version = src.version end
     if src.online then dst.online = true end
     if (src.lastSeen or 0) > (dst.lastSeen or 0) then dst.lastSeen = src.lastSeen end
+    if (src.lastAuditAck or 0) > (dst.lastAuditAck or 0) then dst.lastAuditAck = src.lastAuditAck end
+    if src.gmInstallNotified then dst.gmInstallNotified = true end
+    if src.gmOathNotified then dst.gmOathNotified = true end
+    if src.oathSigned then dst.oathSigned = true end
+    if src.firstAddonSeenAt and (not dst.firstAddonSeenAt or src.firstAddonSeenAt < dst.firstAddonSeenAt) then
+        dst.firstAddonSeenAt = src.firstAddonSeenAt
+    end
 end
 
 function DS.DeduplicateMembers()

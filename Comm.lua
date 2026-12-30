@@ -162,13 +162,92 @@ local function OnAddonMessage(prefix, message, channel, sender)
 end
 
 -- ============================================================================
--- Addon Audit & Version Handshake (with BG/Instance exemption)
+-- Addon Audit, Version Handshake & GM-Only Install / Offline Catch-Up Tracker
 -- ============================================================================
+
+local function PlayGMChime()
+    if DS.db and DS.db.config and DS.db.config.playSounds and _G.PlaySound then
+        pcall(_G.PlaySound, 8959, "Master")
+    end
+end
+
+function DS.Comm.NotifyGMInstall(rec, ver, oathSigned, relayedBy)
+    if not DS.IsGM() or not DS.db or not rec then return false end
+    if DS.IsSamePlayer(rec.name, DS.player.name) then return false end
+    ver = DS.Trim(DS.SafeStr(ver, ""))
+    if ver == "" then return false end
+
+    local notifiedInstall = false
+    local rName = DS.GetRankInfo(rec.rankLvl).name
+
+    if not rec.gmInstallNotified then
+        rec.gmInstallNotified = true
+        rec.firstAddonSeenAt = rec.firstAddonSeenAt or DS.Now()
+        if oathSigned then
+            rec.oathSigned = true
+            rec.gmOathNotified = true
+        end
+
+        local oathNote = oathSigned and DS.T(" · Pacto de Sangre sellado", " · Blood Oath sealed") or ""
+        local viaNote = relayedBy
+            and DS.T(" mientras estabas offline (vía " .. relayedBy .. ")", " while you were offline (via " .. relayedBy .. ")")
+            or ""
+        local msgText = DS.T(
+            rec.name .. " ha instalado DreadSyndicate (v" .. ver .. ")" .. viaNote .. oathNote .. ".",
+            rec.name .. " installed DreadSyndicate (v" .. ver .. ")" .. viaNote .. oathNote .. "."
+        )
+
+        DS.db.gmInbox = DS.db.gmInbox or {}
+        table.insert(DS.db.gmInbox, 1, {
+            id = DS.GenID("INST"),
+            category = "INSTALL",
+            sender = rec.name,
+            senderRank = rec.rankLvl or 7,
+            text = msgText,
+            diag = string.format("v%s | %s%s", ver, rName, oathNote),
+            status = "NEW",
+            archived = false,
+            gmNote = "",
+            ts = DS.Now(),
+        })
+
+        DS.Print("|cFFC49B3E[GM]|r " .. msgText .. DS.T(" (guardado en Buzón GM)", " (saved in GM Vault)"))
+        PlayGMChime()
+        DS.FireCallback("COMMAND_UPDATED")
+        notifiedInstall = true
+    elseif oathSigned and not rec.gmOathNotified then
+        rec.oathSigned = true
+        rec.gmOathNotified = true
+        local msgText = DS.T(
+            rec.name .. " ha sellado el Pacto de Sangre (v" .. ver .. ").",
+            rec.name .. " sealed the Blood Oath (v" .. ver .. ")."
+        )
+        DS.db.gmInbox = DS.db.gmInbox or {}
+        table.insert(DS.db.gmInbox, 1, {
+            id = DS.GenID("OATH"),
+            category = "OATH",
+            sender = rec.name,
+            senderRank = rec.rankLvl or 7,
+            text = msgText,
+            diag = string.format("v%s | %s", ver, rName),
+            status = "NEW",
+            archived = false,
+            gmNote = "",
+            ts = DS.Now(),
+        })
+        DS.Print("|cFFC49B3E[GM]|r " .. msgText)
+        PlayGMChime()
+        DS.FireCallback("COMMAND_UPDATED")
+    end
+
+    return notifiedInstall
+end
 
 DS.Comm.Register("AUD_REQ", function(fields, sender, channel)
     if not DS.IsMember() then return end
     local inInst, instType = _G.IsInInstance and _G.IsInInstance() or false, "none"
     local mapID, x, y = DS.Data.GetCurrentPlayerLocation()
+    local oathFlag = (DS.char and DS.char.oathSigned) and "1" or "0"
     DS.Comm.SendGuild("AUD_ACK", {
         DS.VERSION,
         tostring(DS.player.rankLvl),
@@ -179,6 +258,7 @@ DS.Comm.Register("AUD_REQ", function(fields, sender, channel)
         tostring(mapID),
         tostring(x),
         tostring(y),
+        oathFlag,
     })
 end)
 
@@ -186,24 +266,81 @@ DS.Comm.lastAuditAt = 0
 
 DS.Comm.Register("AUD_ACK", function(fields, sender, channel)
     if not DS.db then return end
-    local ver = fields[1] or ""
+    local ver = DS.Trim(DS.SafeStr(fields[1], ""))
     local rLvl = tonumber(fields[2])
     local lvl = tonumber(fields[3])
     local cls = fields[4] or ""
     local inst = fields[5] or "none"
     local layer = tonumber(fields[6]) or 0
     local mapID = tonumber(fields[7]) or 0
+    local oathSigned = (fields[10] == "1")
 
     local rec = DS.EnsureMemberRecord(sender, cls, lvl, rLvl)
     if rec then
-        rec.version = ver
+        if ver ~= "" then rec.version = ver end
         rec.online = true
         rec.lastSeen = DS.Now()
         rec.lastAuditAck = DS.Now()
         rec.inInstance = inst ~= "none"
         rec.layerID = layer > 0 and layer or rec.layerID
+        if oathSigned then rec.oathSigned = true end
         if mapID > 0 and DS.CanSeeOnMap(DS.player.rankLvl, rec.rankLvl) then
             rec.zoneID = mapID
+        end
+        DS.Comm.NotifyGMInstall(rec, ver, oathSigned, nil)
+    end
+    DS.FireCallback("AUDIT_UPDATED", sender)
+end)
+
+DS.Comm.Register("OATH_ACK", function(fields, sender)
+    if not DS.db then return end
+    local ver = DS.Trim(DS.SafeStr(fields[1], ""))
+    local rLvl = tonumber(fields[2])
+    local lvl = tonumber(fields[3])
+    local cls = fields[4] or ""
+    local rec = DS.EnsureMemberRecord(sender, cls, lvl, rLvl)
+    if rec then
+        if ver ~= "" then rec.version = ver end
+        rec.oathSigned = true
+        rec.online = true
+        rec.lastSeen = DS.Now()
+        DS.Comm.NotifyGMInstall(rec, rec.version ~= "" and rec.version or ver, true, nil)
+    end
+    DS.FireCallback("AUDIT_UPDATED", sender)
+end)
+
+-- Offline catch-up relay: when GM logs in, online guildmates silently share observed addon installs
+DS.Comm.Register("GM_SYNC_REQ", function(fields, sender)
+    if not DS.IsMember() or not DS.db or DS.IsSamePlayer(sender, DS.player.name) then return end
+    local entries = {}
+    for name, rec in pairs(DS.db.members or {}) do
+        local v = DS.Trim(DS.SafeStr(rec.version, ""))
+        if v ~= "" and not DS.IsSamePlayer(name, sender) then
+            entries[#entries + 1] = string.format("%s~%s~%s~%d", name, v, rec.oathSigned and "1" or "0", rec.rankLvl or 7)
+            if #entries >= 25 then break end
+        end
+    end
+    if #entries > 0 then
+        DS.Comm.SendWhisper(sender, "GM_SYNC_RES", { table.concat(entries, ";") }, 10)
+    end
+end)
+
+DS.Comm.Register("GM_SYNC_RES", function(fields, sender)
+    if not DS.IsGM() or not DS.db then return end
+    local blob = DS.SafeStr(fields[1], "")
+    if blob == "" then return end
+    for token in blob:gmatch("[^;]+") do
+        local name, ver, oathStr, rStr = token:match("^([^~]+)~([^~]+)~([01])~(%d+)$")
+        if name and ver and ver ~= "" then
+            local rec = DS.EnsureMemberRecord(name, nil, nil, tonumber(rStr))
+            if rec then
+                if rec.version == "" or DS.CompareVersions(ver, rec.version) > 0 then
+                    rec.version = ver
+                end
+                local oathSigned = (oathStr == "1")
+                if oathSigned then rec.oathSigned = true end
+                DS.Comm.NotifyGMInstall(rec, ver, oathSigned, sender)
+            end
         end
     end
     DS.FireCallback("AUDIT_UPDATED", sender)
@@ -240,6 +377,7 @@ DS.RegisterCallback("CORE_LOGIN", function()
     -- Announce presence to guild on login
     if DS.IsMember() then
         local mapID, x, y = DS.Data.GetCurrentPlayerLocation()
+        local oathFlag = (DS.char and DS.char.oathSigned) and "1" or "0"
         DS.Comm.SendGuild("AUD_ACK", {
             DS.VERSION,
             tostring(DS.player.rankLvl),
@@ -250,6 +388,17 @@ DS.RegisterCallback("CORE_LOGIN", function()
             tostring(mapID),
             tostring(x),
             tostring(y),
+            oathFlag,
         }, 2)
+
+        -- GM-only silent catch-up 4s after login: catches online installers AND offline installs relayed by guildmates
+        if DS.IsGM() and _G.C_Timer and _G.C_Timer.After then
+            _G.C_Timer.After(4, function()
+                if DS.IsGM() then
+                    DS.Comm.SendGuild("AUD_REQ", { DS.VERSION }, 5)
+                    DS.Comm.SendGuild("GM_SYNC_REQ", { DS.VERSION }, 15)
+                end
+            end)
+        end
     end
 end)
