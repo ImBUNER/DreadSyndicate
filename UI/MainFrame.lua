@@ -263,7 +263,10 @@ local function RenderLedger(c, track)
                 isLoss and DS.COLORS.ASH or (e.killType == "BOUNTY" and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BRIGHT), "LEFT")
             badge:SetPoint("TOPLEFT", 10, -7)
 
-            local names = DS.UI.CreateLabel(row, string.format("%s  ->  %s (Lv%d)", e.killer or "", e.victim or "", e.victimLevel or 60), 11, DS.COLORS.BONE, "LEFT")
+            local rowLine = isLoss
+                and string.format("%s (Lv%d)  ->  %s", e.killer or "", e.killerLevel or 60, e.victim or "")
+                or  string.format("%s  ->  %s (Lv%d)", e.killer or "", e.victim or "", e.victimLevel or 60)
+            local names = DS.UI.CreateLabel(row, rowLine, 11, DS.COLORS.BONE, "LEFT")
             names:SetPoint("LEFT", badge, "RIGHT", 8, 0)
 
             local zName = DS.Data.GetZoneName(e.mapID, e.zoneText)

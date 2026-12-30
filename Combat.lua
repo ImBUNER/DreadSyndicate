@@ -8,6 +8,8 @@ DS.Combat = {}
 
 local recentEnemies = {}   -- [name] = { name, guid, class, level, faction, lastSeen, engagedAt, wasAlive, deadReportedAt }
 local recentKillDedupe = {} -- [name] = timestamp (prevents 3s duplicate triggers)
+local lastDeathAt = 0
+local deathLocked = false  -- Prevents double PLAYER_DEAD (e.g. on spirit release) until PLAYER_ALIVE / PLAYER_UNGHOST
 local lastLifetimeHK = 0
 local duelGraceUntil = 0
 local inCombat = false
@@ -331,6 +333,12 @@ function DS.Combat.RecordOpenWorldDeath(attackerInfo)
     if not attackerInfo then return false end
 
     local now = DS.Now()
+    if deathLocked or (now - lastDeathAt) < 10 then
+        return false
+    end
+    deathLocked = true
+    lastDeathAt = now
+
     local mapID, x, y, zoneText = DS.Data.GetCurrentPlayerLocation()
     streakState.count = 0
 
@@ -349,6 +357,7 @@ function DS.Combat.RecordOpenWorldDeath(attackerInfo)
         victim = DS.player.name,
         victimRank = DS.player.rankLvl,
         victimClass = DS.player.class,
+        victimLevel = DS.player.level,
         killType = "LOSS",
         pts = 0,
         mapID = mapID,
@@ -392,16 +401,26 @@ end
 -- Network Receivers (Guildmates' Open-World Kills & Falls)
 -- ============================================================================
 
+local remoteEventDedupe = {}
+
 DS.Comm.Register("KILL", function(fields, sender)
     if not DS.db or not DS.IsMember() then return end
-    if sender == DS.player.name then return end
+    local killerName = DS.NormalizeName(fields[1] or sender)
+    local me = DS.player.name:lower()
+    if sender:lower() == me or killerName:lower() == me then return end
+
+    local victimName = DS.NormalizeName(fields[3] or "Alliance")
+    local now = DS.Now()
+    local dKey = "K:" .. killerName:lower() .. ":" .. victimName:lower()
+    if remoteEventDedupe[dKey] and (now - remoteEventDedupe[dKey]) < 10 then return end
+    remoteEventDedupe[dKey] = now
 
     local entry = {
         id = DS.GenID("RKILL"),
-        ts = DS.Now(),
-        killer = fields[1] or sender,
+        ts = now,
+        killer = killerName,
         killerRank = tonumber(fields[2]) or 5,
-        victim = fields[3] or "Alliance",
+        victim = victimName,
         victimClass = fields[4] or "WARRIOR",
         victimLevel = tonumber(fields[5]) or 60,
         killType = fields[6] or "SOLO",
@@ -441,14 +460,22 @@ end)
 
 DS.Comm.Register("FALL", function(fields, sender)
     if not DS.db or not DS.IsMember() then return end
-    if sender == DS.player.name then return end
+    local victimName = DS.NormalizeName(fields[1] or sender)
+    local me = DS.player.name:lower()
+    if sender:lower() == me or victimName:lower() == me then return end
+
+    local killerName = DS.NormalizeName(fields[3] or "Alliance")
+    local now = DS.Now()
+    local dKey = "F:" .. killerName:lower() .. ":" .. victimName:lower()
+    if remoteEventDedupe[dKey] and (now - remoteEventDedupe[dKey]) < 10 then return end
+    remoteEventDedupe[dKey] = now
 
     local entry = {
         id = DS.GenID("RFALL"),
-        ts = DS.Now(),
-        victim = fields[1] or sender,
+        ts = now,
+        victim = victimName,
         victimRank = tonumber(fields[2]) or 5,
-        killer = fields[3] or "Alliance",
+        killer = killerName,
         killerClass = fields[4] or "WARRIOR",
         killerLevel = tonumber(fields[5]) or 60,
         killType = "LOSS",
@@ -536,6 +563,8 @@ combatFrame:RegisterEvent("UNIT_FLAGS")
 combatFrame:RegisterEvent("PLAYER_PVP_KILLS_CHANGED")
 combatFrame:RegisterEvent("CHAT_MSG_COMBAT_HONOR_GAIN")
 combatFrame:RegisterEvent("PLAYER_DEAD")
+combatFrame:RegisterEvent("PLAYER_ALIVE")
+combatFrame:RegisterEvent("PLAYER_UNGHOST")
 combatFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
 combatFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 combatFrame:RegisterEvent("DUEL_REQUESTED")
@@ -543,7 +572,11 @@ combatFrame:RegisterEvent("DUEL_INBOUNDS")
 combatFrame:RegisterEvent("DUEL_FINISHED")
 
 combatFrame:SetScript("OnEvent", function(_, event, arg1)
-    if event == "PLAYER_REGEN_DISABLED" then
+    if event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST" then
+        if not (_G.UnitIsDeadOrGhost and DS.SafeBool(_G.UnitIsDeadOrGhost("player"), false)) then
+            deathLocked = false
+        end
+    elseif event == "PLAYER_REGEN_DISABLED" then
         inCombat = true
         DS.Combat.InspectUnit("target", true)
     elseif event == "PLAYER_REGEN_ENABLED" then
@@ -601,8 +634,32 @@ combatFrame:SetScript("OnEvent", function(_, event, arg1)
     end
 end)
 
+-- Deduplicate any legacy back-to-back duplicate entries (within 15s) on load
+DS.RegisterCallback("DB_READY", function()
+    if not DS.db or not DS.db.bloodLedger then return end
+    local cleaned = {}
+    for i = 1, #DS.db.bloodLedger do
+        local cur = DS.db.bloodLedger[i]
+        local prev = cleaned[#cleaned]
+        local isDup = prev
+            and prev.killType == cur.killType
+            and prev.killer == cur.killer
+            and prev.victim == cur.victim
+            and math.abs((prev.ts or 0) - (cur.ts or 0)) <= 15
+        if isDup then
+            if cur.killType == "LOSS" and cur.victim and DS.db.members[cur.victim] then
+                DS.db.members[cur.victim].deaths = math.max(1, (DS.db.members[cur.victim].deaths or 1) - 1)
+            end
+        else
+            cleaned[#cleaned + 1] = cur
+        end
+    end
+    DS.db.bloodLedger = cleaned
+end)
+
 DS.RegisterCallback("CORE_LOGIN", function()
     if _G.GetPVPLifetimeStats then
         lastLifetimeHK = DS.SafeNum(_G.GetPVPLifetimeStats(), 0)
     end
+    deathLocked = _G.UnitIsDeadOrGhost and DS.SafeBool(_G.UnitIsDeadOrGhost("player"), false) or false
 end)
