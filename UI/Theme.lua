@@ -72,6 +72,10 @@ function DS.UI.CreateButton(parent, text, w, h, style, onClick)
         bg = { 0.22, 0.17, 0.06, 0.96 }
         bd = DS.COLORS.GOLD
         tc = DS.COLORS.GOLD_BRIGHT
+    elseif style == "discord" then
+        bg = DS.COLORS.DISCORD_BG
+        bd = DS.COLORS.DISCORD
+        tc = DS.COLORS.BONE
     elseif style == "ghost" then
         bg = { 0.06, 0.06, 0.08, 0.80 }
         bd = DS.COLORS.BORDER

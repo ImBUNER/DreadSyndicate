@@ -644,6 +644,72 @@ function DS.Overlays.ShowFeedbackModal()
 end
 
 -- ============================================================================
+-- 7b. Member-Only Discord Invite Copy Modal (Ctrl + C)
+-- ============================================================================
+
+local discordModalFrame
+
+function DS.Overlays.ShowDiscordModal()
+    if not DS.IsMember() then return end
+    if not discordModalFrame then
+        local f = DS.UI.CreatePanel("DreadSyndicateDiscordModal", _G.UIParent, 430, 210, DS.COLORS.OBSIDIAN, DS.COLORS.DISCORD, 2)
+        f:SetPoint("CENTER")
+        f:SetFrameStrata("DIALOG")
+        f:SetMovable(true)
+        f:EnableMouse(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", f.StartMoving)
+        f:SetScript("OnDragStop", f.StopMovingOrSizing)
+        f.content = _G.CreateFrame("Frame", nil, f)
+        f.content:SetPoint("TOPLEFT", 16, -16)
+        f.content:SetPoint("BOTTOMRIGHT", -16, 16)
+        discordModalFrame = f
+    end
+
+    local f = discordModalFrame
+    DS.UI.ClearChildren(f.content)
+    local track = function(w) return DS.UI.TrackChild(f.content, w) end
+    local c = f.content
+    local inviteUrl = (DS.db and DS.db.config and DS.db.config.discordInvite) or "https://discord.gg/hGAb8NZRvh"
+
+    local ico = track(c:CreateTexture(nil, "ARTWORK"))
+    ico:SetSize(38, 38)
+    ico:SetTexture(DS.MEDIA.DISCORD)
+    ico:SetPoint("TOPLEFT", 0, 0)
+
+    local title = track(DS.UI.CreateLabel(c, DS.L("DISCORD_MODAL_TITLE"), 13, DS.COLORS.BONE, "LEFT"))
+    title:SetPoint("LEFT", ico, "RIGHT", 10, 6)
+
+    local sub = track(DS.UI.CreateLabel(c, DS.L("DISCORD_MODAL_SUB"), 10, DS.COLORS.STEEL_DIM, "LEFT"))
+    sub:SetWidth(340)
+    sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
+
+    local box = track(DS.UI.CreateInput(c, 396, 30, nil))
+    box:SetPoint("TOPLEFT", 0, -68)
+    box:SetText(inviteUrl)
+    box:SetScript("OnTextChanged", function(self)
+        if self:GetText() ~= inviteUrl then
+            self:SetText(inviteUrl)
+            if self.HighlightText then self:HighlightText() end
+        end
+    end)
+    box:SetScript("OnEscapePressed", function() f:Hide() end)
+    box:SetScript("OnEditFocusGained", function(self)
+        if self.HighlightText then self:HighlightText() end
+    end)
+
+    local hint = track(DS.UI.CreateLabel(c, DS.L("DISCORD_COPY_HINT"), 10, DS.COLORS.GOLD, "CENTER"))
+    hint:SetPoint("TOP", box, "BOTTOM", 0, -10)
+
+    local closeBtn = track(DS.UI.CreateButton(c, DS.L("CLOSE"), 140, 28, "discord", function() f:Hide() end))
+    closeBtn:SetPoint("BOTTOM", 0, 4)
+
+    f:Show()
+    if box.SetFocus then pcall(box.SetFocus, box) end
+    if box.HighlightText then pcall(box.HighlightText, box) end
+end
+
+-- ============================================================================
 -- 8. Draggable Compact In-Game Floating Mini-HUD
 -- ============================================================================
 

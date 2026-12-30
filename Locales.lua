@@ -46,6 +46,13 @@ DS.LOCALES = {
 
     -- Sidebar Footer
     OATH_SEALED  = { ES = "Pacto de Sangre · Sellado", EN = "Blood Oath · Sealed" },
+    DISCORD_BTN  = { ES = "Discord del Sindicato",     EN = "Syndicate Discord" },
+    DISCORD_MODAL_TITLE = { ES = "DISCORD OFICIAL — <DREAD SYNDICATE>", EN = "OFFICIAL DISCORD — <DREAD SYNDICATE>" },
+    DISCORD_MODAL_SUB   = {
+        ES = "Invitación privada para miembros de la hermandad. Pulsa Ctrl + C para copiar el enlace y ábrelo en tu navegador o Discord.",
+        EN = "Member invite for <Dread Syndicate>. Press Ctrl + C to copy the link and paste it in your browser or Discord.",
+    },
+    DISCORD_COPY_HINT = { ES = "Enlace seleccionado — pulsa Ctrl + C para copiar", EN = "Link highlighted — press Ctrl + C to copy" },
     REPORT_BTN   = { ES = "Reportar Error / Idea",     EN = "Report Bug / Idea" },
     SOS_BTN      = { ES = "SOS COMBATE",               EN = "COMBAT SOS" },
 

@@ -1176,8 +1176,21 @@ function DS.MainFrame.Refresh()
             local sealBtn = sTrack(DS.UI.CreateButton(f.sidebar, DS.L("OATH_SEALED"), 180, 24, "gold", function()
                 DS.Overlays.ShowOnboarding(3, true)
             end))
-            sealBtn:SetPoint("BOTTOM", 0, 68)
+            sealBtn:SetPoint("BOTTOM", 0, 96)
         end
+
+        -- Member-only Discord Invite Button right ABOVE the ES | EN language switcher (hidden from outsiders)
+        local discBtn = sTrack(DS.UI.CreateButton(f.sidebar, DS.L("DISCORD_BTN"), 180, 24, "discord", function()
+            DS.Overlays.ShowDiscordModal()
+        end))
+        discBtn:SetPoint("BOTTOM", 0, 66)
+        discBtn._isDiscordBtn = true
+        local dIcon = discBtn:CreateTexture(nil, "ARTWORK")
+        dIcon:SetSize(16, 16)
+        dIcon:SetTexture(DS.MEDIA.DISCORD)
+        dIcon:SetPoint("LEFT", 8, 0)
+        discBtn.label:ClearAllPoints()
+        discBtn.label:SetPoint("LEFT", dIcon, "RIGHT", 6, 0)
     else
         local pTabs = {
             { id = "HIRE",  lbl = DS.L("TAB_HIRE") },

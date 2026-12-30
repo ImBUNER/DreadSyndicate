@@ -5,7 +5,7 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.0"
+DS.VERSION = "1.0.1"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
@@ -14,6 +14,7 @@ DS.MEDIA = {
     EMBLEM      = "Interface\\AddOns\\DreadSyndicate\\Media\\emblem",
     EMBLEM_GRAY = "Interface\\AddOns\\DreadSyndicate\\Media\\emblem_gray",
     MINIMAP     = "Interface\\AddOns\\DreadSyndicate\\Media\\minimap",
+    DISCORD     = "Interface\\AddOns\\DreadSyndicate\\Media\\discord",
     FLAT        = "Interface\\Buttons\\WHITE8x8",
 }
 
@@ -34,6 +35,8 @@ DS.COLORS = {
     ASH           = { 0.460, 0.470, 0.500, 1.00 },
     ASH_DARK      = { 0.120, 0.125, 0.140, 0.94 },
     PURPLE        = { 0.640, 0.420, 0.880, 1.00 },
+    DISCORD       = { 0.345, 0.396, 0.949, 1.00 }, -- #5865F2
+    DISCORD_BG    = { 0.120, 0.135, 0.300, 0.96 },
     HEX_CRIMSON   = "FF9E121B",
     HEX_BRIGHT    = "FFE03540",
     HEX_BONE      = "FFD8D2C5",
@@ -256,6 +259,7 @@ DS.DEFAULTS_GLOBAL = {
     config = {
         debug = false,
         treasurer = "Indulgencio Diezmos",
+        discordInvite = "https://discord.gg/hGAb8NZRvh",
         vipThresholdGold = 25,
         prospectMinLevel = 40,
         prospectDeadlineDays = 30,
