@@ -22,12 +22,9 @@ local function CollectGuildmatesInGroup()
     for i = 1, n do
         local unit = prefix .. i
         if _G.UnitExists and DS.SafeBool(_G.UnitExists(unit), false) then
-            local rawName = _G.UnitName and _G.UnitName(unit)
-            if rawName and not DS.IsSecret(rawName) then
-                local name = DS.NormalizeName(rawName)
-                if name ~= "" and name ~= DS.player.name and DS.db.members[name] then
-                    mates[#mates + 1] = name
-                end
+            local name = DS.GetUnitFullName(unit)
+            if name ~= "" and not DS.IsSamePlayer(name, DS.player.name) and DS.db.members[name] then
+                mates[#mates + 1] = name
             end
         end
     end

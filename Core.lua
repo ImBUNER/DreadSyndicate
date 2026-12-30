@@ -5,7 +5,7 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.6"
+DS.VERSION = "1.0.7"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
@@ -17,6 +17,17 @@ DS.MEDIA = {
     DISCORD     = "Interface\\AddOns\\DreadSyndicate\\Media\\discord",
     FLAT        = "Interface\\Buttons\\WHITE8x8",
 }
+
+function DS.GetRankIconPath(rankLvl)
+    local lvl = tonumber(rankLvl) or 7
+    if lvl < 0 then lvl = 0 elseif lvl > 7 then lvl = 7 end
+    return "Interface\\AddOns\\DreadSyndicate\\Media\\rank_" .. tostring(lvl)
+end
+
+function DS.GetRankIconMarkup(rankLvl, size)
+    local sz = tonumber(size) or 14
+    return string.format("|T%s:%d:%d:0:0|t", DS.GetRankIconPath(rankLvl), sz, sz)
+end
 
 -- Heraldic Brand Palette (muted dried-blood oxblood for eye comfort)
 DS.COLORS = {
@@ -98,13 +109,52 @@ function DS.Trim(s)
     return (s:gsub("^%s*(.-)%s*$", "%1"))
 end
 
--- WoW Forever supports First + Surname (spaces inside names, e.g. "Indulgencio Diezmos").
+-- WoW Forever supports First + Surname (spaces inside names, e.g. "Discarded Namtar").
 -- Strip only "-RealmName" suffix if present, never split on whitespace.
 function DS.NormalizeName(name)
     local s = DS.Trim(DS.SafeStr(name, ""))
     if s == "" then return "" end
     s = s:gsub("%-[^%-]+$", "")
     return DS.Trim(s)
+end
+
+-- WoW Forever 16001: UnitNameUnmodified returns "First Last",
+-- and UnitName(unit) returns (firstName, surname) separately!
+function DS.GetUnitFullName(unit)
+    if not unit then return "" end
+    if _G.UnitNameUnmodified then
+        local ok, raw = pcall(_G.UnitNameUnmodified, unit)
+        if ok and raw and not DS.IsSecret(raw) then
+            local clean = DS.NormalizeName(raw)
+            if clean ~= "" then return clean end
+        end
+    end
+    if _G.UnitName then
+        local ok, first, second = pcall(_G.UnitName, unit)
+        if ok and first and not DS.IsSecret(first) then
+            local f = DS.NormalizeName(first)
+            local s = (second and not DS.IsSecret(second)) and DS.NormalizeName(second) or ""
+            if f ~= "" and s ~= "" and not f:find(" ", 1, true) then
+                return f .. " " .. s
+            end
+            return f
+        end
+    end
+    return ""
+end
+
+function DS.IsSamePlayer(a, b)
+    local na = DS.NormalizeName(a):lower()
+    local nb = DS.NormalizeName(b):lower()
+    if na == "" or nb == "" then return false end
+    if na == nb then return true end
+    -- Also match legacy first-name-only record against full "First Last"
+    local fa = na:match("^([^%s]+)") or na
+    local fb = nb:match("^([^%s]+)") or nb
+    if (na == fa or nb == fb) and fa == fb then
+        return true
+    end
+    return false
 end
 
 function DS.Now()
@@ -429,7 +479,7 @@ end
 
 function DS.IsGM()
     if not DS.IsMember() then return false end
-    return DS.player.rankLvl == 0 or DS.player.name:lower() == "discarded"
+    return DS.player.rankLvl == 0 or DS.player.name:lower():sub(1, 9) == "discarded"
 end
 
 function DS.CanSeeOnMap(viewerRank, targetRank)
@@ -481,8 +531,10 @@ function DS.EnsureMemberRecord(name, class, level, rankLvl)
 end
 
 function DS.RefreshPlayerInfo()
-    local rawName = _G.UnitName and _G.UnitName("player")
-    DS.player.name = DS.NormalizeName(DS.SafeStr(rawName, DS.player.name))
+    local full = DS.GetUnitFullName("player")
+    if full ~= "" then
+        DS.player.name = full
+    end
 
     if _G.UnitClass then
         local _, classFile = _G.UnitClass("player")
@@ -519,6 +571,24 @@ function DS.RefreshPlayerInfo()
     end
 
     if DS.player.inGuild and DS.db then
+        -- Merge/purge legacy first-name-only duplicate record (e.g. "Discarded" -> "Discarded Namtar")
+        local firstOnly = DS.player.name:match("^([^%s]+)")
+        if firstOnly and firstOnly ~= DS.player.name and DS.db.members[firstOnly] then
+            local old = DS.db.members[firstOnly]
+            local cur = DS.EnsureMemberRecord(DS.player.name, DS.player.class, DS.player.level, DS.player.rankLvl)
+            if cur and old then
+                cur.pts = math.max(cur.pts or 0, old.pts or 0)
+                cur.soloKills = math.max(cur.soloKills or 0, old.soloKills or 0)
+                cur.squadKills = math.max(cur.squadKills or 0, old.squadKills or 0)
+                cur.deaths = math.max(cur.deaths or 0, old.deaths or 0)
+                cur.bounties = math.max(cur.bounties or 0, old.bounties or 0)
+                cur.vendettas = math.max(cur.vendettas or 0, old.vendettas or 0)
+                cur.bgPlayed = math.max(cur.bgPlayed or 0, old.bgPlayed or 0)
+                cur.bgWins = math.max(cur.bgWins or 0, old.bgWins or 0)
+            end
+            DS.db.members[firstOnly] = nil
+        end
+
         local rec = DS.EnsureMemberRecord(DS.player.name, DS.player.class, DS.player.level, DS.player.rankLvl)
         if rec then
             rec.version = DS.VERSION

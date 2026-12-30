@@ -46,7 +46,7 @@ end
 
 -- Strict top-down filter: lower ranks NEVER store or render higher ranks' positions
 DS.Comm.Register("POS", function(fields, sender)
-    if not DS.IsMember() or sender == DS.player.name then return end
+    if not DS.IsMember() or DS.IsSamePlayer(sender, DS.player.name) then return end
     local senderRank = tonumber(fields[1]) or 7
     if not DS.CanSeeOnMap(DS.player.rankLvl, senderRank) then
         DS.Map.liveCoords[sender] = nil
@@ -63,6 +63,12 @@ DS.Comm.Register("POS", function(fields, sender)
         inCombat = (fields[7] == "1"),
         ts = DS.Now(),
     }
+    -- Purge any stale first-name-only key matching this full-name sender
+    for k in pairs(DS.Map.liveCoords) do
+        if k ~= sender and DS.IsSamePlayer(k, sender) then
+            DS.Map.liveCoords[k] = nil
+        end
+    end
     DS.Map.liveCoords[sender] = entry
     local rec = DS.EnsureMemberRecord(sender, entry.class, nil, senderRank)
     if rec then
@@ -77,10 +83,16 @@ end)
 
 function DS.Map.GetVisibleDeployment()
     local list = {}
+    local seen = {}
     local now = DS.Now()
     for name, info in pairs(DS.Map.liveCoords) do
-        if (now - (info.ts or 0)) <= 300 and (name == DS.player.name or DS.CanSeeOnMap(DS.player.rankLvl, info.rankLvl)) then
-            list[#list + 1] = info
+        local isSelf = DS.IsSamePlayer(name, DS.player.name)
+        if (now - (info.ts or 0)) <= 300 and (isSelf or DS.CanSeeOnMap(DS.player.rankLvl, info.rankLvl)) then
+            local key = (isSelf and DS.player.name or name):lower()
+            if not seen[key] then
+                seen[key] = true
+                list[#list + 1] = info
+            end
         end
     end
     return list

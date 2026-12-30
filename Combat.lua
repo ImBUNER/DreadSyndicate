@@ -88,10 +88,8 @@ function DS.Combat.InspectUnit(unit, markEngaged)
     local isEnemy = _G.UnitIsEnemy and DS.SafeBool(_G.UnitIsEnemy("player", unit), false) or false
     if not isEnemy then return nil end
 
-    local rawName = _G.UnitName and _G.UnitName(unit)
-    if not rawName or DS.IsSecret(rawName) then return nil end
-    local name = DS.NormalizeName(rawName)
-    if name == "" or name == DS.player.name then return nil end
+    local name = DS.GetUnitFullName(unit)
+    if name == "" or DS.IsSamePlayer(name, DS.player.name) then return nil end
 
     local _, classFile = _G.UnitClass and _G.UnitClass(unit) or nil, nil
     classFile = DS.SafeStr(classFile, "WARRIOR")

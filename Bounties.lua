@@ -28,6 +28,7 @@ end
 
 function DS.Bounties.CanClaim(entry)
     if not entry or entry.status ~= "ACTIVE" then return false, "INACTIVE" end
+    if entry.kind == "VENDETTA" then return false, "VENDETTA_OPEN" end
     if DS.IsProspect() then return false, "PROSPECT_LOCKED" end
     if DS.Bounties.IsVIPContract(entry) and not DS.IsReaperOrHigher() then
         return false, "VIP_ONLY"

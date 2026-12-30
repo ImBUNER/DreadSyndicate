@@ -7,8 +7,10 @@ local mmBtn
 
 local function UpdatePosition(angleDeg)
     if not mmBtn or not _G.Minimap then return end
-    local rad = math.rad(angleDeg or 225)
-    local radius = 80
+    local rad = math.rad(angleDeg or 318)
+    local mmWidth = (_G.Minimap.GetWidth and _G.Minimap:GetWidth()) or 198
+    if mmWidth < 140 then mmWidth = 198 end
+    local radius = (mmWidth / 2) + 5
     local x = math.cos(rad) * radius
     local y = math.sin(rad) * radius
     mmBtn:ClearAllPoints()
