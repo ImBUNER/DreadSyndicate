@@ -393,6 +393,7 @@ local function RenderBounties(c, track)
         subState.bountyFilter = "BOUNTY"
     end
 
+    if DS.Bounties and DS.Bounties.DeduplicateVendettas then DS.Bounties.DeduplicateVendettas() end
     -- Count active contracts vs vendettas for subtab badges
     local cntBnt, cntVend = 0, 0
     for i = 1, #DS.db.bounties do
@@ -417,14 +418,15 @@ local function RenderBounties(c, track)
         end))
     tabV:SetPoint("LEFT", tabB, "RIGHT", 8, 0)
 
-    -- Manual Weekly Vendetta Quick Button (uses full First+Surname)
+    -- Manual Weekly Vendetta Quick Button (uses full First+Surname, enemy players only)
     local quota, rem = DS.Bounties.GetWeeklyVendettaInfo()
     local qText = (quota == nil) and "∞" or (rem .. "/" .. quota)
     local vBtn = track(DS.UI.CreateButton(c, "+ Vendetta (" .. qText .. ")", 142, 26, "gold", function()
-        local target = (_G.UnitExists and _G.UnitIsPlayer and DS.SafeBool(_G.UnitIsPlayer("target"), false))
-            and DS.GetUnitFullName("target") or ""
+        local isPlayer = _G.UnitExists and _G.UnitIsPlayer and DS.SafeBool(_G.UnitIsPlayer("target"), false)
+        local isEnemy = _G.UnitIsEnemy and DS.SafeBool(_G.UnitIsEnemy("player", "target"), false)
+        local target = (isPlayer and isEnemy) and DS.GetUnitFullName("target") or ""
         if target == "" then
-            DS.Print(DS.T("Selecciona un objetivo Alianza en target para marcar Vendetta manual.", "Target an Alliance player to place a manual Vendetta."))
+            DS.Print(DS.T("Selecciona un jugador enemigo (Alianza) en target para marcar Vendetta manual.", "Target an enemy (Alliance) player to place a manual Vendetta."))
             return
         end
         local _, tClass = _G.UnitClass and _G.UnitClass("target") or nil, nil
@@ -436,6 +438,24 @@ local function RenderBounties(c, track)
         DS.MainFrame.Refresh()
     end))
     vBtn:SetPoint("TOPRIGHT", 0, y)
+    vBtn:SetScript("OnEnter", function(self)
+        if not _G.GameTooltip then return end
+        _G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+        _G.GameTooltip:SetText(DS.T("Marcar Vendetta Manual (48h)", "Place Manual Vendetta (48h)"), 0.94, 0.78, 0.35)
+        _G.GameTooltip:AddLine(DS.T(
+            "Marca al jugador enemigo que tengas en objetivo (target) sin esperar a que te mate.",
+            "Marks your current enemy target as a 48h Vendetta without waiting to be slain."
+        ), 0.85, 0.82, 0.77, true)
+        _G.GameTooltip:AddLine(
+            quota == nil
+                and DS.T("Tu cuota semanal: Ilimitada (∞) por rango de Mando.", "Your weekly quota: Unlimited (∞) as Command rank.")
+                or  DS.T("Tu cuota semanal restante: " .. rem .. " de " .. quota .. ".", "Your remaining weekly quota: " .. rem .. " of " .. quota .. "."),
+            0.54, 0.52, 0.50, true)
+        _G.GameTooltip:Show()
+    end)
+    vBtn:SetScript("OnLeave", function()
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
+    end)
     y = y - 34
 
     -- Row 2: Search + (Min Gold only on Contracts | Open-Season Note on Vendettas)

@@ -115,14 +115,48 @@ local function CleanupExpired()
     end
 end
 
+function DS.Bounties.DeduplicateVendettas()
+    if not DS.db or not DS.db.bounties then return 0 end
+    CleanupExpired()
+    local seen = {}
+    local removed = 0
+    local i = 1
+    while i <= #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b.status == "ACTIVE" and b.kind == "VENDETTA" then
+            local key = DS.NormalizeName(b.target or ""):lower()
+            local first = key:match("^([^%s]+)") or key
+            local existing = seen[key] or seen[first]
+            if existing and DS.IsSamePlayer(existing.target, b.target) then
+                -- Keep richer full name / metadata on the surviving entry
+                if #(b.target or "") > #(existing.target or "") then existing.target = b.target end
+                if (b.spottedAt or 0) > (existing.spottedAt or 0) then
+                    existing.spottedAt = b.spottedAt
+                    if (b.mapID or 0) > 0 then existing.mapID = b.mapID; existing.x = b.x; existing.y = b.y end
+                end
+                if (b.expiresAt or 0) > (existing.expiresAt or 0) then existing.expiresAt = b.expiresAt end
+                table.remove(DS.db.bounties, i)
+                removed = removed + 1
+            else
+                if key ~= "" then seen[key] = b end
+                if first ~= "" and not seen[first] then seen[first] = b end
+                i = i + 1
+            end
+        else
+            i = i + 1
+        end
+    end
+    return removed
+end
+
 function DS.Bounties.FindActiveTarget(targetName)
     if not DS.db then return nil end
     CleanupExpired()
-    targetName = DS.NormalizeName(targetName):lower()
+    targetName = DS.NormalizeName(targetName)
     if targetName == "" then return nil end
     for i = 1, #DS.db.bounties do
         local b = DS.db.bounties[i]
-        if b.status == "ACTIVE" and b.target:lower() == targetName then
+        if b.status == "ACTIVE" and DS.IsSamePlayer(b.target, targetName) then
             return b
         end
     end
@@ -137,9 +171,10 @@ function DS.Bounties.PublishAutoVendetta(targetName, targetClass, targetLevel, m
     -- Avoid duplicating an already active vendetta on the same target
     local existing = DS.Bounties.FindActiveTarget(targetName)
     if existing then
-        existing.mapID = mapID or existing.mapID
-        existing.x = x or existing.x
-        existing.y = y or existing.y
+        if #targetName > #(existing.target or "") then existing.target = targetName end
+        existing.mapID = (mapID and mapID > 0) and mapID or existing.mapID
+        existing.x = (x and x > 0) and x or existing.x
+        existing.y = (y and y > 0) and y or existing.y
         if targetClass and targetClass ~= "" then existing.targetClass = targetClass end
         if targetLevel and targetLevel > 0 then existing.targetLevel = targetLevel end
         if targetRace and targetRace ~= "" then existing.targetRace = targetRace end
@@ -164,7 +199,7 @@ function DS.Bounties.PublishAutoVendetta(targetName, targetClass, targetLevel, m
         mapID = mapID or 0,
         x = x or 0,
         y = y or 0,
-        layerID = DS.player.layerID or 0,
+        layerID = 0,
         createdAt = DS.Now(),
         spottedAt = DS.Now(),
         expiresAt = DS.Now() + 48 * 3600,
@@ -176,7 +211,7 @@ function DS.Bounties.PublishAutoVendetta(targetName, targetClass, targetLevel, m
         DS.Comm.SendGuild("BNT_ADD", {
             entry.id, "VENDETTA", "KILL", entry.target, entry.targetClass, tostring(entry.targetLevel),
             "0", entry.client, entry.postedBy, tostring(entry.mapID), tostring(entry.x), tostring(entry.y),
-            tostring(entry.layerID), "", entry.targetRace,
+            "0", "", entry.targetRace,
         })
     end
     DS.FireCallback("BOUNTIES_UPDATED")
@@ -184,13 +219,35 @@ function DS.Bounties.PublishAutoVendetta(targetName, targetClass, targetLevel, m
 end
 
 function DS.Bounties.PublishManualVendetta(targetName, targetClass, mapID, notes, targetLevel, targetRace)
+    targetName = DS.NormalizeName(targetName)
+    if targetName == "" then return nil, "EMPTY" end
+
+    -- Never duplicate an already active Vendetta/Bounty on the same target (and don't waste weekly quota!)
+    local existing = DS.Bounties.FindActiveTarget(targetName)
+    if existing then
+        local curMap, cx, cy = DS.Data.GetCurrentPlayerLocation()
+        if #targetName > #(existing.target or "") then existing.target = targetName end
+        if (mapID and mapID > 0) then existing.mapID = mapID elseif curMap > 0 then existing.mapID = curMap; existing.x = cx; existing.y = cy end
+        if targetClass and targetClass ~= "" then existing.targetClass = targetClass end
+        if targetLevel and tonumber(targetLevel) and tonumber(targetLevel) > 0 then existing.targetLevel = tonumber(targetLevel) end
+        if targetRace and targetRace ~= "" then existing.targetRace = targetRace end
+        existing.spottedAt = DS.Now()
+        if existing.kind == "VENDETTA" then
+            existing.expiresAt = DS.Now() + 48 * 3600
+        end
+        DS.Print(DS.T(
+            targetName .. " ya tiene una Vendetta activa (ubicación y contador de 48h actualizados, sin duplicar).",
+            targetName .. " already has an active Vendetta (location & 48h timer refreshed, no duplicate added)."
+        ))
+        DS.FireCallback("BOUNTIES_UPDATED")
+        return existing, "ALREADY_ACTIVE"
+    end
+
     local quota, rem, allowed = DS.Bounties.GetWeeklyVendettaInfo()
     if not allowed then
         DS.Print(DS.T("Has agotado tu cuota semanal de Vendettas manuales.", "You have exhausted your weekly manual Vendetta quota."))
         return nil, "QUOTA"
     end
-    targetName = DS.NormalizeName(targetName)
-    if targetName == "" then return nil, "EMPTY" end
 
     if quota ~= nil then
         DS.char.vendettaUsed = (DS.char.vendettaUsed or 0) + 1
@@ -212,10 +269,10 @@ function DS.Bounties.PublishManualVendetta(targetName, targetClass, mapID, notes
         mapID = (mapID and mapID > 0) and mapID or curMap,
         x = x,
         y = y,
-        layerID = DS.player.layerID or 0,
+        layerID = 0,
         notes = DS.SafeStr(notes, ""),
         createdAt = DS.Now(),
-        spottedAt = 0,
+        spottedAt = DS.Now(),
         expiresAt = DS.Now() + 48 * 3600,
         hunters = {},
         auto = false,
@@ -224,7 +281,7 @@ function DS.Bounties.PublishManualVendetta(targetName, targetClass, mapID, notes
     DS.Comm.SendGuild("BNT_ADD", {
         entry.id, "VENDETTA", "KILL", entry.target, entry.targetClass, tostring(entry.targetLevel),
         "0", entry.client, entry.postedBy, tostring(entry.mapID), tostring(entry.x), tostring(entry.y),
-        tostring(entry.layerID), entry.notes, entry.targetRace,
+        "0", entry.notes, entry.targetRace,
     })
     DS.FireCallback("BOUNTIES_UPDATED")
     return entry
@@ -520,17 +577,34 @@ end
 -- ============================================================================
 
 DS.Comm.Register("BNT_ADD", function(fields, sender)
-    if not DS.db or sender == DS.player.name then return end
+    if not DS.db or DS.IsSamePlayer(sender, DS.player.name) then return end
     local id = fields[1]
+    local kind = fields[2] or "BOUNTY"
+    local target = DS.NormalizeName(fields[4] or "")
     for i = 1, #DS.db.bounties do
         if DS.db.bounties[i].id == id then return end
     end
+    if kind == "VENDETTA" and target ~= "" then
+        local existing = DS.Bounties.FindActiveTarget(target)
+        if existing then
+            if #target > #(existing.target or "") then existing.target = target end
+            local mID, bx, by = tonumber(fields[10]) or 0, tonumber(fields[11]) or 0, tonumber(fields[12]) or 0
+            if mID > 0 then existing.mapID = mID; existing.x = bx; existing.y = by end
+            if fields[5] and fields[5] ~= "" then existing.targetClass = fields[5] end
+            if tonumber(fields[6]) and tonumber(fields[6]) > 0 then existing.targetLevel = tonumber(fields[6]) end
+            if fields[15] and fields[15] ~= "" then existing.targetRace = fields[15] end
+            existing.spottedAt = DS.Now()
+            if existing.kind == "VENDETTA" then existing.expiresAt = DS.Now() + 48 * 3600 end
+            DS.FireCallback("BOUNTIES_UPDATED")
+            return
+        end
+    end
     table.insert(DS.db.bounties, 1, {
         id = id,
-        kind = fields[2] or "BOUNTY",
+        kind = kind,
         service = fields[3] or "KILL",
         status = "ACTIVE",
-        target = fields[4] or "",
+        target = target,
         targetClass = fields[5] or "WARRIOR",
         targetLevel = tonumber(fields[6]) or 60,
         targetRace = fields[15] or "",
@@ -540,11 +614,11 @@ DS.Comm.Register("BNT_ADD", function(fields, sender)
         mapID = tonumber(fields[10]) or 0,
         x = tonumber(fields[11]) or 0,
         y = tonumber(fields[12]) or 0,
-        layerID = tonumber(fields[13]) or 0,
+        layerID = 0,
         notes = fields[14] or "",
         createdAt = DS.Now(),
         spottedAt = DS.Now(),
-        expiresAt = DS.Now() + 48 * 3600,
+        expiresAt = DS.Now() + ((kind == "BOUNTY") and (7 * 86400) or (48 * 3600)),
         hunters = {},
     })
     DS.FireCallback("BOUNTIES_UPDATED")
@@ -674,3 +748,8 @@ DS.Comm.Register("SOS", function(fields, sender)
     }
     DS.FireCallback("SOS_ALERT", sos)
 end)
+
+DS.RegisterCallback("DB_READY", function()
+    DS.Bounties.DeduplicateVendettas()
+end)
+
