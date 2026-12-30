@@ -1,0 +1,244 @@
+-- DreadSyndicate: Secret-Safe Addon Network Layer (GUILD & WHISPER, chunking, audit)
+
+local _, DS = ...
+DS.Comm = {}
+
+local handlers = {}
+local chunkBuffer = {}
+local lastSent = {}
+local MAX_PAYLOAD = 225
+
+local function EscapeField(val)
+    local s = DS.SafeStr(val, "")
+    s = s:gsub("%%", "%%P")
+    s = s:gsub("|", "%%B")
+    s = s:gsub("\n", "%%N")
+    s = s:gsub("\r", "")
+    return s
+end
+
+local function UnescapeField(s)
+    s = DS.SafeStr(s, "")
+    s = s:gsub("%%N", "\n")
+    s = s:gsub("%%B", "|")
+    s = s:gsub("%%P", "%%")
+    return s
+end
+
+function DS.Comm.Serialize(opcode, fields)
+    local parts = { EscapeField(opcode) }
+    if fields then
+        for i = 1, #fields do
+            parts[#parts + 1] = EscapeField(fields[i])
+        end
+    end
+    return table.concat(parts, "|")
+end
+
+function DS.Comm.Deserialize(msg)
+    msg = DS.SafeStr(msg, "")
+    if msg == "" then return nil, {} end
+    local parts = {}
+    local start = 1
+    while true do
+        local sep = msg:find("|", start, true)
+        if not sep then
+            parts[#parts + 1] = UnescapeField(msg:sub(start))
+            break
+        end
+        parts[#parts + 1] = UnescapeField(msg:sub(start, sep - 1))
+        start = sep + 1
+    end
+    local opcode = parts[1]
+    local fields = {}
+    for i = 2, #parts do
+        fields[#fields + 1] = parts[i]
+    end
+    return opcode, fields
+end
+
+function DS.Comm.Register(opcode, fn)
+    handlers[opcode] = fn
+end
+
+local function RawSend(text, channel, target)
+    -- Double-guard against Secret Values before calling SendAddonMessage
+    text = DS.SafeStr(text, "")
+    channel = DS.SafeStr(channel, "GUILD")
+    if text == "" then return false end
+    if channel == "GUILD" and not DS.IsMember() then return false end
+
+    local sendFn = (_G.C_ChatInfo and _G.C_ChatInfo.SendAddonMessage) or _G.SendAddonMessage
+    if not sendFn then return false end
+
+    if channel == "WHISPER" then
+        target = DS.NormalizeName(DS.SafeStr(target, ""))
+        if target == "" then return false end
+        local ok = pcall(sendFn, DS.PREFIX, text, "WHISPER", target)
+        return ok
+    else
+        local ok = pcall(sendFn, DS.PREFIX, text, channel)
+        return ok
+    end
+end
+
+function DS.Comm.Send(opcode, fields, channel, target, cooldownSec)
+    channel = channel or "GUILD"
+    if cooldownSec and cooldownSec > 0 then
+        local key = opcode .. ":" .. channel .. ":" .. DS.SafeStr(target, "")
+        local now = DS.Now()
+        if lastSent[key] and (now - lastSent[key]) < cooldownSec then
+            return false
+        end
+        lastSent[key] = now
+    end
+
+    local body = DS.Comm.Serialize(opcode, fields)
+    if #body <= MAX_PAYLOAD then
+        return RawSend("S|" .. body, channel, target)
+    end
+
+    -- Multi-part chunking for large payloads (e.g. broadcasts, bug reports, contracts)
+    local msgId = tostring(DS.Now() % 100000) .. tostring(math.random(10, 99))
+    local chunkSize = MAX_PAYLOAD - 24
+    local total = math.ceil(#body / chunkSize)
+    for idx = 1, total do
+        local slice = body:sub((idx - 1) * chunkSize + 1, idx * chunkSize)
+        local packet = string.format("M|%s|%d|%d|%s", msgId, idx, total, slice)
+        RawSend(packet, channel, target)
+    end
+    return true
+end
+
+function DS.Comm.SendGuild(opcode, fields, cooldownSec)
+    return DS.Comm.Send(opcode, fields, "GUILD", nil, cooldownSec)
+end
+
+function DS.Comm.SendWhisper(target, opcode, fields, cooldownSec)
+    return DS.Comm.Send(opcode, fields, "WHISPER", target, cooldownSec)
+end
+
+local function DispatchDecoded(payload, channel, sender)
+    local opcode, fields = DS.Comm.Deserialize(payload)
+    if not opcode then return end
+    local fn = handlers[opcode]
+    if fn then
+        local ok, err = pcall(fn, fields, sender, channel)
+        if not ok then
+            DS.Debug("Comm handler error [" .. tostring(opcode) .. "]: " .. tostring(err))
+        end
+    end
+end
+
+local function OnAddonMessage(prefix, message, channel, sender)
+    if DS.SafeStr(prefix, "") ~= DS.PREFIX then return end
+    local raw = DS.SafeStr(message, "")
+    local cleanSender = DS.NormalizeName(DS.SafeStr(sender, ""))
+    local cleanChan = DS.SafeStr(channel, "")
+    if raw == "" or cleanSender == "" then return end
+
+    local kind = raw:sub(1, 2)
+    if kind == "S|" then
+        DispatchDecoded(raw:sub(3), cleanChan, cleanSender)
+    elseif kind == "M|" then
+        local msgId, idxStr, totalStr, slice = raw:match("^M|([^|]+)|(%d+)|(%d+)|(.*)$")
+        local idx, total = tonumber(idxStr), tonumber(totalStr)
+        if not msgId or not idx or not total or total > 20 then return end
+        local key = cleanSender .. ":" .. msgId
+        if not chunkBuffer[key] then
+            chunkBuffer[key] = { parts = {}, count = 0, total = total, ts = DS.Now() }
+        end
+        local buf = chunkBuffer[key]
+        if not buf.parts[idx] then
+            buf.parts[idx] = slice
+            buf.count = buf.count + 1
+        end
+        if buf.count >= buf.total then
+            local full = table.concat(buf.parts, "")
+            chunkBuffer[key] = nil
+            DispatchDecoded(full, cleanChan, cleanSender)
+        end
+    end
+end
+
+-- ============================================================================
+-- Addon Audit & Version Handshake (with BG/Instance exemption)
+-- ============================================================================
+
+DS.Comm.Register("AUD_REQ", function(fields, sender, channel)
+    if not DS.IsMember() then return end
+    local inInst, instType = _G.IsInInstance and _G.IsInInstance() or false, "none"
+    local mapID, x, y = DS.Data.GetCurrentPlayerLocation()
+    DS.Comm.SendGuild("AUD_ACK", {
+        DS.VERSION,
+        tostring(DS.player.rankLvl),
+        tostring(DS.player.level),
+        DS.player.class,
+        inInst and DS.SafeStr(instType, "inst") or "none",
+        tostring(DS.player.layerID or 0),
+        tostring(mapID),
+        tostring(x),
+        tostring(y),
+    })
+end)
+
+DS.Comm.Register("AUD_ACK", function(fields, sender, channel)
+    if not DS.db then return end
+    local ver = fields[1] or ""
+    local rLvl = tonumber(fields[2])
+    local lvl = tonumber(fields[3])
+    local cls = fields[4] or ""
+    local inst = fields[5] or "none"
+    local layer = tonumber(fields[6]) or 0
+    local mapID = tonumber(fields[7]) or 0
+
+    local rec = DS.EnsureMemberRecord(sender, cls, lvl, rLvl)
+    if rec then
+        rec.version = ver
+        rec.online = true
+        rec.lastSeen = DS.Now()
+        rec.inInstance = inst ~= "none"
+        rec.layerID = layer > 0 and layer or rec.layerID
+        if mapID > 0 and DS.CanSeeOnMap(DS.player.rankLvl, rec.rankLvl) then
+            rec.zoneID = mapID
+        end
+    end
+    DS.FireCallback("AUDIT_UPDATED", sender)
+end)
+
+function DS.Comm.RequestAudit()
+    if not DS.IsCommand() then return false end
+    return DS.Comm.SendGuild("AUD_REQ", { DS.VERSION }, 5)
+end
+
+-- Event frame registration
+local commFrame = _G.CreateFrame("Frame", "DreadSyndicateCommFrame")
+commFrame:RegisterEvent("CHAT_MSG_ADDON")
+commFrame:SetScript("OnEvent", function(_, event, prefix, msg, channel, sender)
+    if event == "CHAT_MSG_ADDON" then
+        OnAddonMessage(prefix, msg, channel, sender)
+    end
+end)
+
+DS.RegisterCallback("CORE_LOGIN", function()
+    if _G.C_ChatInfo and _G.C_ChatInfo.RegisterAddonMessagePrefix then
+        pcall(_G.C_ChatInfo.RegisterAddonMessagePrefix, DS.PREFIX)
+    elseif _G.RegisterAddonMessagePrefix then
+        pcall(_G.RegisterAddonMessagePrefix, DS.PREFIX)
+    end
+    -- Announce presence to guild on login
+    if DS.IsMember() then
+        local mapID, x, y = DS.Data.GetCurrentPlayerLocation()
+        DS.Comm.SendGuild("AUD_ACK", {
+            DS.VERSION,
+            tostring(DS.player.rankLvl),
+            tostring(DS.player.level),
+            DS.player.class,
+            "none",
+            tostring(DS.player.layerID or 0),
+            tostring(mapID),
+            tostring(x),
+            tostring(y),
+        }, 2)
+    end
+end)

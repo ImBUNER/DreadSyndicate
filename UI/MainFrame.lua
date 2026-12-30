@@ -1,0 +1,1286 @@
+-- DreadSyndicate: Main 860x580 Fixed-Height Window (9 Member Views + Public Portal)
+-- Strict pagination, Prospect lockouts, first-visit guides, fixed ES/EN switch above Report button.
+
+local _, DS = ...
+DS.MainFrame = {}
+
+local frame
+local activeTab = "OVERVIEW"
+local subState = {
+    overviewMode = "PROSPECT", -- PROSPECT or REAPER
+    ledgerPage = 1, ledgerFilter = "ALL", ledgerSearch = "",
+    bountyPage = 1, bountyFilter = "ALL", bountyMinGold = "", bountySearch = "",
+    bgPage = 1, bgFilter = "ALL", bgSearch = "",
+    opsSub = "SQUADS", opsPage = 1,
+    mapPage = 1, mapSort = "ZONE", mapSearch = "", mapLegendOpen = false,
+    rankPage = 1,
+    infamyPage = 1, infamyCat = "ALL",
+    cmdSub = "INBOX", cmdPage = 1, gmFolder = "ACTIVE", gmCat = "ALL",
+    publicTab = "HIRE",
+    showGuide = false,
+}
+
+local MEMBER_TABS = {
+    { id = "OVERVIEW", label = "TAB_OVERVIEW", prospectAllowed = true  },
+    { id = "LEDGER",   label = "TAB_LEDGER",   prospectAllowed = false },
+    { id = "BOUNTIES", label = "TAB_BOUNTIES", prospectAllowed = false },
+    { id = "BGS",      label = "TAB_BGS",      prospectAllowed = false },
+    { id = "OPS",      label = "TAB_OPS",      prospectAllowed = false },
+    { id = "MAP",      label = "TAB_MAP",      prospectAllowed = false },
+    { id = "RANKINGS", label = "TAB_RANKINGS", prospectAllowed = false },
+    { id = "INFAMY",   label = "TAB_INFAMY",   prospectAllowed = false },
+    { id = "COMMAND",  label = "TAB_COMMAND",  prospectAllowed = false, commandOnly = true },
+}
+
+-- ============================================================================
+-- Helper: Paginator Bar & First-Visit Guide
+-- ============================================================================
+
+local function AddPaginator(parent, track, curPage, totalPages, onPage)
+    local bar = track(DS.UI.CreatePanel(nil, parent, 632, 26, DS.COLORS.OBSIDIAN_CARD, DS.COLORS.BORDER, 1))
+    bar:SetPoint("BOTTOMLEFT", 0, 0)
+
+    local prev = DS.UI.CreateButton(bar, DS.L("PREV"), 76, 20, "ghost", function()
+        if curPage > 1 then onPage(curPage - 1) end
+    end)
+    prev:SetPoint("LEFT", 6, 0)
+
+    local lbl = DS.UI.CreateLabel(bar, DS.L("PAGE_OF", curPage, totalPages), 11, DS.COLORS.STEEL_DIM, "CENTER")
+    lbl:SetPoint("CENTER", 0, 0)
+
+    local nxt = DS.UI.CreateButton(bar, DS.L("NEXT"), 76, 20, "ghost", function()
+        if curPage < totalPages then onPage(curPage + 1) end
+    end)
+    nxt:SetPoint("RIGHT", -6, 0)
+    return bar
+end
+
+local function RenderTabGuide(c, track, tabId, yTop)
+    local guide = DS.TAB_GUIDES[tabId]
+    if not guide or DS.IsProspect() then return yTop end
+    local unseen = DS.char and DS.char.seenGuides and not DS.char.seenGuides[tabId]
+    if not unseen and not subState.showGuide then return yTop end
+
+    local box = track(DS.UI.CreateCard(c, 632, 44, DS.COLORS.GOLD))
+    box:SetPoint("TOPLEFT", 0, yTop)
+    local txt = DS.UI.CreateLabel(box, guide[DS.GetLang()] or guide.EN, 10, DS.COLORS.BONE, "LEFT")
+    txt:SetWidth(545)
+    txt:SetPoint("LEFT", 10, 0)
+    local okBtn = DS.UI.CreateButton(box, "OK", 54, 22, "gold", function()
+        if DS.char then DS.char.seenGuides[tabId] = true end
+        subState.showGuide = false
+        DS.MainFrame.Refresh()
+    end)
+    okBtn:SetPoint("RIGHT", -8, 0)
+    return yTop - 52
+end
+
+-- ============================================================================
+-- View 1: Overview & Trials (Prospect->Slayer 40+ & Slayer->Reaper 60+30d)
+-- ============================================================================
+
+local function RenderOverview(c, track)
+    local y = 0
+
+    -- 1-line compact Event banner if any official event is scheduled (gold border if Dread Lord)
+    local latestEv = DS.Ops and DS.Ops.GetLatestUnreadEvent and DS.Ops.GetLatestUnreadEvent() or nil
+    if latestEv and not DS.IsProspect() then
+        local isLord = (latestEv.authorRank == 0)
+        local strip = track(DS.UI.CreateCard(c, 632, 30, isLord and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON))
+        strip:SetPoint("TOPLEFT", 0, y)
+        local evTxt = DS.UI.CreateLabel(strip,
+            string.format("|c%s[%s]|r %s  ·  %s%s",
+                isLord and DS.COLORS.HEX_GOLD or DS.COLORS.HEX_BRIGHT,
+                DS.T("EVENTO", "EVENT"),
+                latestEv.title, latestEv.whenText,
+                latestEv.prizeGold > 0 and (" · " .. latestEv.prizeGold .. "g") or ""),
+            11, DS.COLORS.BONE, "LEFT")
+        evTxt:SetPoint("LEFT", 10, 0)
+        local goBtn = DS.UI.CreateButton(strip, DS.T("Ver Eventos >", "Events >"), 102, 20, isLord and "gold" or "crimson", function()
+            latestEv.unread = false
+            activeTab = "OPS"
+            subState.opsSub = "EVENTS"
+            DS.MainFrame.Refresh()
+        end)
+        goBtn:SetPoint("RIGHT", -6, 0)
+        y = y - 38
+    end
+
+    -- Top KPI Summary Strip (4 compact cards)
+    local me = DS.EnsureMemberRecord(DS.player.name, DS.player.class, DS.player.level, DS.player.rankLvl) or {}
+    local kpis = {
+        { label = DS.T("Crédito Sindicato", "Syndicate Credit"), val = tostring(me.pts or 0) .. " pts", col = DS.COLORS.GOLD_BRIGHT },
+        { label = DS.T("Solo Kills", "Solo Kills"),               val = tostring(me.soloKills or 0),    col = DS.COLORS.CRIMSON_BRIGHT },
+        { label = DS.T("Racha Viva", "Live Streak"),              val = tostring(me.currentStreak or 0), col = DS.COLORS.BONE },
+        { label = DS.T("BGs Ganadas", "BG Wins"),                 val = tostring(me.bgWins or 0) .. "/" .. tostring(me.bgPlayed or 0), col = DS.COLORS.GREEN },
+    }
+    for i = 1, 4 do
+        local k = track(DS.UI.CreateCard(c, 152, 54, DS.COLORS.BORDER))
+        k:SetPoint("TOPLEFT", (i - 1) * 160, y)
+        local kl = DS.UI.CreateLabel(k, kpis[i].label, 10, DS.COLORS.STEEL_DIM, "LEFT")
+        kl:SetPoint("TOPLEFT", 10, -8)
+        local kv = DS.UI.CreateLabel(k, kpis[i].val, 15, kpis[i].col, "LEFT")
+        kv:SetPoint("BOTTOMLEFT", 10, 8)
+    end
+    y = y - 64
+
+    -- Trial Mode Switcher (Prospect sees only Prospect Trials; Slayer+ sees Reaper Trials + option to review Prospect)
+    local showReaper = (not DS.IsProspect()) and (subState.overviewMode == "REAPER" or DS.player.rankLvl <= 5)
+    if DS.IsProspect() then showReaper = false end
+
+    if not DS.IsProspect() then
+        local b1 = track(DS.UI.CreateButton(c, DS.T("Pruebas de Élite (Reaper)", "Elite Trials (Reaper)"), 185, 24,
+            showReaper and "gold" or "ghost", function() subState.overviewMode = "REAPER"; DS.MainFrame.Refresh() end))
+        b1:SetPoint("TOPLEFT", 0, y)
+        local b2 = track(DS.UI.CreateButton(c, DS.T("Iniciación (Slayer)", "Initiation (Slayer)"), 155, 24,
+            (not showReaper) and "crimson" or "ghost", function() subState.overviewMode = "PROSPECT"; DS.MainFrame.Refresh() end))
+        b2:SetPoint("LEFT", b1, "RIGHT", 8, 0)
+        y = y - 32
+    end
+
+    -- Branch Switcher (Combat DPS/Tank vs Healer)
+    local br = DS.char.trialBranch or "COMBAT"
+    local brC = track(DS.UI.CreateButton(c, DS.L("TRIAL_BRANCH_COMBAT"), 210, 24, br == "COMBAT" and "crimson" or "ghost", function()
+        DS.Trials.SetBranch("COMBAT")
+    end))
+    brC:SetPoint("TOPLEFT", 0, y)
+    local brH = track(DS.UI.CreateButton(c, DS.L("TRIAL_BRANCH_HEALER"), 175, 24, br == "HEALER" and "crimson" or "ghost", function()
+        DS.Trials.SetBranch("HEALER")
+    end))
+    brH:SetPoint("LEFT", brC, "RIGHT", 8, 0)
+
+    -- Silent Prospect BG Queue Toggle (ONLY visible to Prospects)
+    if DS.IsProspect() then
+        local seeking = DS.char.prospect.seekingBG
+        local seekBtn = track(DS.UI.CreateButton(c, seeking and DS.L("PROSPECT_SEEK_OFF") or DS.L("PROSPECT_SEEK_ON"),
+            210, 24, seeking and "gold" or "crimson", function()
+                DS.Trials.ToggleProspectBGQueue()
+            end))
+        seekBtn:SetPoint("TOPRIGHT", 0, y)
+    end
+    y = y - 32
+
+    -- Trials Card
+    local prog = showReaper and DS.Trials.GetReaperProgress() or DS.Trials.GetProspectProgress()
+    local card = track(DS.UI.CreateCard(c, 632, 326, showReaper and DS.COLORS.GOLD or DS.COLORS.CRIMSON))
+    card:SetPoint("TOPLEFT", 0, y)
+
+    local tTitle = DS.UI.CreateLabel(card, showReaper and DS.L("TRIAL_REAPER_TITLE") or DS.L("TRIAL_PROSPECT_TITLE"),
+        13, showReaper and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BRIGHT, "LEFT")
+    tTitle:SetPoint("TOPLEFT", 14, -12)
+
+    local rightMeta = showReaper
+        and (DS.L("TENURE_DAYS", prog.tenureDays, prog.minTenure) .. " · " .. DS.L("NO_DEADLINE"))
+        or  DS.L("DAYS_LEFT", prog.daysLeft)
+    local metaLbl = DS.UI.CreateLabel(card, rightMeta, 11, DS.COLORS.GOLD, "RIGHT")
+    metaLbl:SetPoint("TOPRIGHT", -14, -14)
+
+    local innerY = -40
+    if not prog.active then
+        local pauseBox = DS.UI.CreateCard(card, 604, 42, DS.COLORS.GOLD)
+        pauseBox:SetPoint("TOPLEFT", 14, innerY)
+        local pMsg = showReaper
+            and DS.L("TRIAL_BELOW_60", DS.player.level)
+            or  DS.L("TRIAL_BELOW_40", DS.player.level)
+        local pl = DS.UI.CreateLabel(pauseBox, pMsg, 11, DS.COLORS.GOLD_BRIGHT, "CENTER")
+        pl:SetWidth(580)
+        pl:SetPoint("CENTER", 0, 0)
+        innerY = innerY - 52
+    end
+
+    for i = 1, #prog.reqs do
+        local r = prog.reqs[i]
+        local rLbl = DS.UI.CreateLabel(card, r.label, 11, r.done and DS.COLORS.GREEN or DS.COLORS.BONE, "LEFT")
+        rLbl:SetPoint("TOPLEFT", 14, innerY)
+        local bar = DS.UI.CreateProgressBar(card, 604, 15, r.done and DS.COLORS.GREEN or (showReaper and DS.COLORS.GOLD or DS.COLORS.CRIMSON))
+        bar:SetPoint("TOPLEFT", 14, innerY - 16)
+        bar:SetProgress(r.cur, r.goal)
+        innerY = innerY - 40
+    end
+end
+
+-- ============================================================================
+-- View 2: Blood Ledger (Open-World PvP Only, Search + Type Filter + Pagination)
+-- ============================================================================
+
+local function RenderLedger(c, track)
+    local y = RenderTabGuide(c, track, "LEDGER", 0)
+
+    local search = track(DS.UI.CreateInput(c, 220, 24, DS.L("SEARCH")))
+    search:SetPoint("TOPLEFT", 0, y)
+    search:SetText(subState.ledgerSearch)
+    search._onChange = function(t) subState.ledgerSearch = t; subState.ledgerPage = 1; DS.MainFrame.Refresh() end
+
+    local types = { "ALL", "SOLO", "SQUAD", "BOUNTY", "VENDETTA", "LOSS" }
+    local xOff = 228
+    for i = 1, #types do
+        local tp = types[i]
+        local lbl = tp == "ALL" and DS.L("ALL") or DS.L("TYPE_" .. tp)
+        local btn = track(DS.UI.CreateButton(c, lbl, 64, 24, subState.ledgerFilter == tp and "crimson" or "ghost", function()
+            subState.ledgerFilter = tp; subState.ledgerPage = 1; DS.MainFrame.Refresh()
+        end))
+        btn:SetPoint("TOPLEFT", xOff, y)
+        xOff = xOff + 68
+    end
+    y = y - 34
+
+    -- Filter entries
+    local filtered = {}
+    local q = DS.Trim(subState.ledgerSearch):lower()
+    for i = 1, #DS.db.bloodLedger do
+        local e = DS.db.bloodLedger[i]
+        local okType = (subState.ledgerFilter == "ALL") or (e.killType == subState.ledgerFilter)
+        local okSearch = (q == "")
+            or (e.killer or ""):lower():find(q, 1, true)
+            or (e.victim or ""):lower():find(q, 1, true)
+            or DS.Data.ZoneMatchesSearch(e.mapID, e.zoneText, q)
+        if okType and okSearch then filtered[#filtered + 1] = e end
+    end
+
+    local pageItems, curP, totP = DS.UI.Paginate(filtered, subState.ledgerPage, 8)
+    subState.ledgerPage = curP
+
+    if #pageItems == 0 then
+        local empty = track(DS.UI.CreateLabel(c, DS.T("Sin combates registrados con estos filtros.", "No open-world kills matching these filters."), 12, DS.COLORS.STEEL_DIM, "CENTER"))
+        empty:SetPoint("CENTER", 0, 20)
+    else
+        for i = 1, #pageItems do
+            local e = pageItems[i]
+            local isLoss = (e.killType == "LOSS")
+            local row = track(DS.UI.CreateCard(c, 632, 42, isLoss and DS.COLORS.ASH or DS.COLORS.BORDER))
+            row:SetPoint("TOPLEFT", 0, y)
+
+            local badge = DS.UI.CreateLabel(row, "[" .. DS.L("TYPE_" .. (e.killType or "SOLO")) .. "]", 10,
+                isLoss and DS.COLORS.ASH or (e.killType == "BOUNTY" and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BRIGHT), "LEFT")
+            badge:SetPoint("TOPLEFT", 10, -7)
+
+            local names = DS.UI.CreateLabel(row, string.format("%s  ->  %s (Lv%d)", e.killer or "", e.victim or "", e.victimLevel or 60), 11, DS.COLORS.BONE, "LEFT")
+            names:SetPoint("LEFT", badge, "RIGHT", 8, 0)
+
+            local zName = DS.Data.GetZoneName(e.mapID, e.zoneText)
+            local sub = DS.UI.CreateLabel(row, string.format("%s (%.1f, %.1f)  ·  %s", zName, e.x or 0, e.y or 0, DS.FormatTimeAgo(e.ts)), 10, DS.COLORS.STEEL_DIM, "LEFT")
+            sub:SetPoint("BOTTOMLEFT", 10, 6)
+
+            local ptsLbl = DS.UI.CreateLabel(row, e.pts > 0 and ("+" .. e.pts .. " pts") or "", 11, DS.COLORS.GOLD, "RIGHT")
+            ptsLbl:SetPoint("RIGHT", -76, 0)
+
+            local pinBtn = DS.UI.CreateButton(row, "Mapa", 58, 22, "ghost", function()
+                DS.Map.FocusLocation(e.mapID, e.x, e.y, (e.killer or "") .. " -> " .. (e.victim or ""), isLoss)
+            end)
+            pinBtn:SetPoint("RIGHT", -8, 0)
+            y = y - 48
+        end
+    end
+
+    AddPaginator(c, track, curP, totP, function(p) subState.ledgerPage = p; DS.MainFrame.Refresh() end)
+end
+
+-- ============================================================================
+-- View 3: Bounties & Vendetta (2x2 Paginated Grid, Free Min Gold, 40/60/70, Plan A/B)
+-- ============================================================================
+
+local function RenderBounties(c, track)
+    local y = RenderTabGuide(c, track, "BOUNTIES", 0)
+
+    -- Filter Row
+    local search = track(DS.UI.CreateInput(c, 145, 24, DS.L("SEARCH")))
+    search:SetPoint("TOPLEFT", 0, y)
+    search:SetText(subState.bountySearch)
+    search._onChange = function(t) subState.bountySearch = t; subState.bountyPage = 1; DS.MainFrame.Refresh() end
+
+    local minLbl = track(DS.UI.CreateLabel(c, DS.L("MIN_GOLD"), 10, DS.COLORS.GOLD, "LEFT"))
+    minLbl:SetPoint("LEFT", search, "RIGHT", 8, 0)
+
+    local minIn = track(DS.UI.CreateInput(c, 52, 24, "0g"))
+    minIn:SetPoint("LEFT", minLbl, "RIGHT", 4, 0)
+    minIn:SetText(subState.bountyMinGold)
+    minIn._onChange = function(t) subState.bountyMinGold = t; subState.bountyPage = 1; DS.MainFrame.Refresh() end
+
+    local filters = {
+        { id = "ALL",      lbl = DS.L("ALL"),          w = 52 },
+        { id = "BOUNTY",   lbl = DS.L("BOUNTY_ONLY"),  w = 88 },
+        { id = "VENDETTA", lbl = DS.L("VENDETTA_ONLY"),w = 92 },
+    }
+    local fx = 266
+    for i = 1, #filters do
+        local fl = filters[i]
+        local b = track(DS.UI.CreateButton(c, fl.lbl, fl.w, 24, subState.bountyFilter == fl.id and "crimson" or "ghost", function()
+            subState.bountyFilter = fl.id; subState.bountyPage = 1; DS.MainFrame.Refresh()
+        end))
+        b:SetPoint("TOPLEFT", fx, y)
+        fx = fx + fl.w + 4
+    end
+
+    -- Manual Weekly Vendetta Quick Button
+    local quota, rem = DS.Bounties.GetWeeklyVendettaInfo()
+    local qText = (quota == nil) and DS.L("UNLIMITED") or (rem .. "/" .. quota)
+    local vBtn = track(DS.UI.CreateButton(c, DS.L("MARK_VENDETTA", qText), 130, 24, "gold", function()
+        local target = _G.UnitExists and _G.UnitIsPlayer and DS.SafeBool(_G.UnitIsPlayer("target"), false)
+            and DS.NormalizeName(DS.SafeStr(_G.UnitName("target"), "")) or ""
+        if target == "" then
+            DS.Print(DS.T("Selecciona un objetivo Alianza en target para marcar Vendetta manual.", "Target an Alliance player to place a manual Vendetta."))
+            return
+        end
+        DS.Bounties.PublishManualVendetta(target, "WARRIOR", 0, "Manual")
+    end))
+    vBtn:SetPoint("TOPRIGHT", 0, y)
+    y = y - 34
+
+    -- Filter active bounties
+    local minG = tonumber(subState.bountyMinGold) or 0
+    local q = DS.Trim(subState.bountySearch):lower()
+    local list = {}
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b.status == "ACTIVE" then
+            local okT = (subState.bountyFilter == "ALL") or (b.kind == subState.bountyFilter)
+            local okG = (b.gold or 0) >= minG
+            local okS = (q == "") or (b.target or ""):lower():find(q, 1, true)
+                or (b.client or ""):lower():find(q, 1, true)
+                or DS.Data.ZoneMatchesSearch(b.mapID, "", q)
+            if okT and okG and okS then list[#list + 1] = b end
+        end
+    end
+
+    local pageItems, curP, totP = DS.UI.Paginate(list, subState.bountyPage, 4)
+    subState.bountyPage = curP
+
+    if #pageItems == 0 then
+        local empty = track(DS.UI.CreateLabel(c, DS.T("No hay contratos o vendettas activos.", "No active bounties or vendettas."), 12, DS.COLORS.STEEL_DIM, "CENTER"))
+        empty:SetPoint("CENTER", 0, 20)
+    else
+        for idx = 1, #pageItems do
+            local b = pageItems[idx]
+            local col = (idx - 1) % 2
+            local row = math.floor((idx - 1) / 2)
+            local isVip = DS.Bounties.IsVIPContract(b)
+            local card = track(DS.UI.CreateCard(c, 310, 178, isVip and DS.COLORS.GOLD_BRIGHT or (b.kind == "BOUNTY" and DS.COLORS.GOLD or DS.COLORS.CRIMSON)))
+            card:SetPoint("TOPLEFT", col * 322, y - row * 188)
+
+            local tag = b.kind == "BOUNTY" and (isVip and "[VIP BOUNTY]" or "[BOUNTY]") or "[VENDETTA 48H]"
+            local tLbl = DS.UI.CreateLabel(card, tag .. "  " .. b.target, 12, isVip and DS.COLORS.GOLD_BRIGHT or DS.COLORS.BONE, "LEFT")
+            tLbl:SetPoint("TOPLEFT", 10, -10)
+
+            local goldLbl = DS.UI.CreateLabel(card, b.gold > 0 and (b.gold .. "g") or "+25 pts", 13, DS.COLORS.GOLD_BRIGHT, "RIGHT")
+            goldLbl:SetPoint("TOPRIGHT", -10, -10)
+
+            local zName = DS.Data.GetZoneName(b.mapID)
+            local layerStr = (b.layerID and b.layerID > 0) and (" · Layer #" .. b.layerID) or ""
+            local locLbl = DS.UI.CreateLabel(card, zName .. layerStr, 10, DS.COLORS.STEEL_DIM, "LEFT")
+            locLbl:SetPoint("TOPLEFT", 10, -30)
+
+            local clStat = DS.Bounties.GetClientStatus(b.client)
+            local clLbl = DS.UI.CreateLabel(card, DS.T("Cliente: ", "Client: ") .. (b.client or "-") .. " [" .. clStat .. "]", 10, DS.COLORS.BONE, "LEFT")
+            clLbl:SetPoint("TOPLEFT", 10, -48)
+
+            if b.gold > 0 then
+                local hCut, tCut, pct = DS.Bounties.GetSplit(b.gold, DS.player.rankLvl)
+                local splitLbl = DS.UI.CreateLabel(card, DS.L("HUNTER_CUT", pct, hCut, tCut), 10, DS.COLORS.GOLD, "LEFT")
+                splitLbl:SetPoint("TOPLEFT", 10, -66)
+            end
+
+            local hunters = b.hunters or {}
+            local hNames = {}
+            local iClaimed = false
+            for j = 1, #hunters do
+                hNames[#hNames + 1] = hunters[j].name
+                if hunters[j].name == DS.player.name then iClaimed = true end
+            end
+            local hLbl = DS.UI.CreateLabel(card, DS.T("Cazadores (" .. #hunters .. "/2): ", "Hunters (" .. #hunters .. "/2): ") .. (#hNames > 0 and table.concat(hNames, ", ") or "-"), 10, DS.COLORS.STEEL_DIM, "LEFT")
+            hLbl:SetPoint("TOPLEFT", 10, -86)
+
+            local canClaim, reason = DS.Bounties.CanClaim(b)
+            local claimText = iClaimed and DS.T("Cazando...", "Hunting...")
+                or (reason == "VIP_ONLY" and DS.L("VIP_LOCKED"))
+                or (reason == "FULL" and DS.L("HUNTERS_FULL"))
+                or DS.L("CLAIM_HUNT", #hunters)
+            local claimBtn = DS.UI.CreateButton(card, claimText, 138, 24, canClaim and "crimson" or "ghost", function()
+                if canClaim then DS.Bounties.Claim(b.id) end
+            end)
+            claimBtn:SetPoint("BOTTOMLEFT", 10, 38)
+
+            local planABtn = DS.UI.CreateButton(card, "Plan A (Cliente)", 142, 22, "gold", function()
+                DS.Bounties.RequestPlanALayer(b.id)
+            end)
+            planABtn:SetPoint("BOTTOMLEFT", 10, 10)
+
+            local planBBtn = DS.UI.CreateButton(card, "Plan B (Guild)", 138, 22, "ghost", function()
+                DS.Bounties.RequestPlanBLayer(b.id)
+            end)
+            planBBtn:SetPoint("BOTTOMRIGHT", -10, 10)
+        end
+    end
+
+    AddPaginator(c, track, curP, totP, function(p) subState.bountyPage = p; DS.MainFrame.Refresh() end)
+end
+
+-- ============================================================================
+-- View 4: BG History (LoL Style, Strictly Isolated from Blood Ledger)
+-- ============================================================================
+
+local function RenderBGs(c, track)
+    local y = RenderTabGuide(c, track, "BGS", 0)
+
+    local search = track(DS.UI.CreateInput(c, 220, 24, DS.L("SEARCH")))
+    search:SetPoint("TOPLEFT", 0, y)
+    search:SetText(subState.bgSearch)
+    search._onChange = function(t) subState.bgSearch = t; subState.bgPage = 1; DS.MainFrame.Refresh() end
+
+    local maps = { "ALL", "WSG", "AB", "DSI", "AV" }
+    local mx = 230
+    for i = 1, #maps do
+        local mk = maps[i]
+        local btn = track(DS.UI.CreateButton(c, mk == "ALL" and DS.L("ALL") or mk, 64, 24, subState.bgFilter == mk and "crimson" or "ghost", function()
+            subState.bgFilter = mk; subState.bgPage = 1; DS.MainFrame.Refresh()
+        end))
+        btn:SetPoint("TOPLEFT", mx, y)
+        mx = mx + 68
+    end
+    y = y - 34
+
+    local q = DS.Trim(subState.bgSearch):lower()
+    local list = {}
+    for i = 1, #DS.db.bgHistory do
+        local m = DS.db.bgHistory[i]
+        local okM = (subState.bgFilter == "ALL") or (m.bgKey == subState.bgFilter)
+        local bgLabel = DS.Data.GetBGName(m.bgKey):lower()
+        local okS = (q == "") or bgLabel:find(q, 1, true)
+        if not okS and m.guildmates then
+            for j = 1, #m.guildmates do
+                if m.guildmates[j]:lower():find(q, 1, true) then okS = true; break end
+            end
+        end
+        if okM and okS then list[#list + 1] = m end
+    end
+
+    local pageItems, curP, totP = DS.UI.Paginate(list, subState.bgPage, 6)
+    subState.bgPage = curP
+
+    if #pageItems == 0 then
+        local empty = track(DS.UI.CreateLabel(c, DS.T("Aún no hay Battlegrounds registradas.", "No Battlegrounds recorded yet."), 12, DS.COLORS.STEEL_DIM, "CENTER"))
+        empty:SetPoint("CENTER", 0, 20)
+    else
+        for i = 1, #pageItems do
+            local m = pageItems[i]
+            local card = track(DS.UI.CreateCard(c, 632, 54, m.won and DS.COLORS.GREEN or DS.COLORS.CRIMSON))
+            card:SetPoint("TOPLEFT", 0, y)
+
+            local res = m.won and DS.T("VICTORIA", "VICTORY") or DS.T("DERROTA", "DEFEAT")
+            local l1 = DS.UI.CreateLabel(card, string.format("[%s]  %s  ·  KB:%d / D:%d / HK:%d",
+                res, DS.Data.GetBGName(m.bgKey), m.kb or 0, m.deaths or 0, m.hk or 0),
+                12, m.won and DS.COLORS.GREEN or DS.COLORS.CRIMSON_BRIGHT, "LEFT")
+            l1:SetPoint("TOPLEFT", 10, -8)
+
+            local matesStr = (m.guildmates and #m.guildmates > 0) and table.concat(m.guildmates, ", ") or DS.T("Solo", "Solo")
+            local l2 = DS.UI.CreateLabel(card, string.format("DMG: %d · HEAL: %d · %s: %s · %s",
+                m.damage or 0, m.healing or 0, DS.T("Escuadra", "Squad"), matesStr, DS.FormatTimeAgo(m.ts)),
+                10, DS.COLORS.STEEL_DIM, "LEFT")
+            l2:SetPoint("BOTTOMLEFT", 10, 8)
+
+            if m.guildmates and #m.guildmates > 0 and DS.IsSlayerOrHigher() then
+                local vouchBtn = DS.UI.CreateButton(card, "Vouch " .. m.guildmates[1], 116, 22, "gold", function()
+                    DS.Trials.GiveVouch(m.guildmates[1], m.id)
+                end)
+                vouchBtn:SetPoint("RIGHT", -10, 0)
+            end
+            y = y - 60
+        end
+    end
+
+    AddPaginator(c, track, curP, totP, function(p) subState.bgPage = p; DS.MainFrame.Refresh() end)
+end
+
+-- ============================================================================
+-- View 5: Squads & Events (Internal LFG + Prospect Queue + Command Events)
+-- ============================================================================
+
+local function RenderOps(c, track)
+    local y = RenderTabGuide(c, track, "OPS", 0)
+
+    local sBtn = track(DS.UI.CreateButton(c, DS.L("SUB_SQUADS"), 180, 26, subState.opsSub == "SQUADS" and "crimson" or "ghost", function()
+        subState.opsSub = "SQUADS"; subState.opsPage = 1; DS.MainFrame.Refresh()
+    end))
+    sBtn:SetPoint("TOPLEFT", 0, y)
+    local eBtn = track(DS.UI.CreateButton(c, DS.L("SUB_EVENTS"), 180, 26, subState.opsSub == "EVENTS" and "gold" or "ghost", function()
+        subState.opsSub = "EVENTS"; subState.opsPage = 1; DS.MainFrame.Refresh()
+    end))
+    eBtn:SetPoint("LEFT", sBtn, "RIGHT", 8, 0)
+
+    if subState.opsSub == "SQUADS" then
+        local q = DS.char.quickQueue
+        local qqBtn = track(DS.UI.CreateButton(c, (q.active and "[ON] " or "") .. DS.L("QUICK_QUEUE"), 145, 26, q.active and "gold" or "ghost", function()
+            DS.Ops.ToggleQuickQueue(q.role, q.autoAccept)
+        end))
+        qqBtn:SetPoint("TOPRIGHT", 0, y)
+        y = y - 34
+
+        -- Quick Create Squad Strip
+        local titleIn = track(DS.UI.CreateInput(c, 260, 24, DS.T("Ej: WSG Premade / Caza Estepas...", "e.g. WSG Premade / World Hunt...")))
+        titleIn:SetPoint("TOPLEFT", 0, y)
+        local mkBtn = track(DS.UI.CreateButton(c, DS.L("CREATE_SQUAD"), 140, 24, "crimson", function()
+            local t = titleIn:GetText()
+            if t ~= "" then DS.Ops.CreateSquad("BG_PREMADE", t, 5, "ANY", "") end
+        end))
+        mkBtn:SetPoint("LEFT", titleIn, "RIGHT", 8, 0)
+        y = y - 34
+
+        -- Prospects silently waiting for BG Help
+        local pCount = 0
+        for pName, pq in pairs(DS.db.prospectQueue or {}) do
+            pCount = pCount + 1
+            if pCount == 1 then
+                local pBox = track(DS.UI.CreateCard(c, 632, 34, DS.COLORS.GOLD))
+                pBox:SetPoint("TOPLEFT", 0, y)
+                local pLbl = DS.UI.CreateLabel(pBox, DS.T("Prospect buscando BG de prueba: ", "Prospect seeking trial BG: ") .. pName .. " (Lv" .. (pq.level or 40) .. ")", 11, DS.COLORS.GOLD_BRIGHT, "LEFT")
+                pLbl:SetPoint("LEFT", 10, 0)
+                local inv = DS.UI.CreateButton(pBox, DS.T("Invitar", "Invite"), 86, 22, "crimson", function()
+                    DS.Ops.InvitePlayer(pName)
+                end)
+                inv:SetPoint("RIGHT", -8, 0)
+                y = y - 40
+            end
+        end
+
+        local pageItems, curP, totP = DS.UI.Paginate(DS.db.squads, subState.opsPage, 5)
+        subState.opsPage = curP
+        for i = 1, #pageItems do
+            local sq = pageItems[i]
+            local isReaperSq = (sq.leaderRank or 5) <= 4
+            local card = track(DS.UI.CreateCard(c, 632, 54, isReaperSq and DS.COLORS.CRIMSON_BRIGHT or DS.COLORS.BORDER))
+            card:SetPoint("TOPLEFT", 0, y)
+            local prefix = isReaperSq and "[REAPER SQUAD] " or ""
+            local l1 = DS.UI.CreateLabel(card, prefix .. sq.title .. string.format(" (%d/%d)", #sq.members, sq.maxSize), 12, DS.COLORS.BONE, "LEFT")
+            l1:SetPoint("TOPLEFT", 10, -8)
+            local l2 = DS.UI.CreateLabel(card, DS.T("Líder: ", "Leader: ") .. sq.leader .. " · " .. sq.kind, 10, DS.COLORS.STEEL_DIM, "LEFT")
+            l2:SetPoint("BOTTOMLEFT", 10, 8)
+
+            if sq.leader == DS.player.name then
+                local delBtn = DS.UI.CreateButton(card, DS.T("Cerrar", "Close"), 80, 22, "ghost", function() DS.Ops.CloseSquad(sq.id) end)
+                delBtn:SetPoint("RIGHT", -10, 0)
+            else
+                local jBtn = DS.UI.CreateButton(card, DS.T("Unirme", "Join"), 84, 22, "crimson", function() DS.Ops.JoinSquad(sq.id) end)
+                jBtn:SetPoint("RIGHT", -10, 0)
+            end
+            y = y - 60
+        end
+        AddPaginator(c, track, curP, totP, function(p) subState.opsPage = p; DS.MainFrame.Refresh() end)
+    else
+        -- Events & Tournaments
+        y = y - 34
+        if DS.IsCommand() then
+            local evIn = track(DS.UI.CreateInput(c, 220, 24, DS.T("Título del torneo / evento", "Event / tournament title")))
+            evIn:SetPoint("TOPLEFT", 0, y)
+            local prIn = track(DS.UI.CreateInput(c, 74, 24, "0g"))
+            prIn:SetPoint("LEFT", evIn, "RIGHT", 6, 0)
+            local dtIn = track(DS.UI.CreateInput(c, 120, 24, "21:00 ST"))
+            dtIn:SetPoint("LEFT", prIn, "RIGHT", 6, 0)
+            local mkEv = track(DS.UI.CreateButton(c, DS.L("CREATE_EVENT"), 142, 24, "gold", function()
+                if evIn:GetText() ~= "" then
+                    DS.Ops.CreateEvent("TOURNAMENT_1V1", evIn:GetText(), dtIn:GetText(), tonumber(prIn:GetText()) or 0, "")
+                end
+            end))
+            mkEv:SetPoint("LEFT", dtIn, "RIGHT", 6, 0)
+            y = y - 34
+        end
+
+        local pageItems, curP, totP = DS.UI.Paginate(DS.db.events, subState.opsPage, 4)
+        subState.opsPage = curP
+        for i = 1, #pageItems do
+            local ev = pageItems[i]
+            local card = track(DS.UI.CreateCard(c, 632, 74, ev.authorRank == 0 and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON))
+            card:SetPoint("TOPLEFT", 0, y)
+            local prizeTxt = (ev.prizeGold or 0) > 0 and (ev.prizeGold .. "g") or DS.L("NO_PRIZE")
+            local l1 = DS.UI.CreateLabel(card, ev.title .. "  ·  " .. ev.whenText, 12, DS.COLORS.GOLD_BRIGHT, "LEFT")
+            l1:SetPoint("TOPLEFT", 10, -8)
+            local l2 = DS.UI.CreateLabel(card, DS.L("PRIZE_LABEL") .. " " .. prizeTxt .. "  ·  " .. ev.author, 10, DS.COLORS.BONE, "LEFT")
+            l2:SetPoint("TOPLEFT", 10, -28)
+
+            local myRsvp = ev.rsvp and ev.rsvp[DS.player.name] or ""
+            local yBtn = DS.UI.CreateButton(card, DS.L("RSVP_YES"), 64, 22, myRsvp == "YES" and "crimson" or "ghost", function() DS.Ops.SetRSVP(ev.id, "YES") end)
+            yBtn:SetPoint("BOTTOMLEFT", 10, 8)
+            local mBtn = DS.UI.CreateButton(card, DS.L("RSVP_MAYBE"), 68, 22, myRsvp == "MAYBE" and "gold" or "ghost", function() DS.Ops.SetRSVP(ev.id, "MAYBE") end)
+            mBtn:SetPoint("LEFT", yBtn, "RIGHT", 6, 0)
+            local nBtn = DS.UI.CreateButton(card, DS.L("RSVP_NO"), 64, 22, myRsvp == "NO" and "crimson" or "ghost", function() DS.Ops.SetRSVP(ev.id, "NO") end)
+            nBtn:SetPoint("LEFT", mBtn, "RIGHT", 6, 0)
+            y = y - 80
+        end
+        AddPaginator(c, track, curP, totP, function(p) subState.opsPage = p; DS.MainFrame.Refresh() end)
+    end
+end
+
+-- ============================================================================
+-- View 6: Deployment & Hierarchical Map (2-Col 4x2 Grid + Collapsible Legend)
+-- ============================================================================
+
+local function RenderMap(c, track)
+    local y = RenderTabGuide(c, track, "MAP", 0)
+
+    local search = track(DS.UI.CreateInput(c, 190, 24, DS.L("SEARCH")))
+    search:SetPoint("TOPLEFT", 0, y)
+    search:SetText(subState.mapSearch)
+    search._onChange = function(t) subState.mapSearch = t; subState.mapPage = 1; DS.MainFrame.Refresh() end
+
+    local sZone = track(DS.UI.CreateButton(c, DS.T("Por Zona", "By Zone"), 86, 24, subState.mapSort == "ZONE" and "crimson" or "ghost", function()
+        subState.mapSort = "ZONE"; DS.MainFrame.Refresh()
+    end))
+    sZone:SetPoint("LEFT", search, "RIGHT", 8, 0)
+
+    local sRank = track(DS.UI.CreateButton(c, DS.T("Por Rango", "By Rank"), 86, 24, subState.mapSort == "RANK" and "crimson" or "ghost", function()
+        subState.mapSort = "RANK"; DS.MainFrame.Refresh()
+    end))
+    sRank:SetPoint("LEFT", sZone, "RIGHT", 6, 0)
+
+    local legBtn = track(DS.UI.CreateButton(c, subState.mapLegendOpen and DS.T("Ocultar Pines ▲", "Hide Pins ▲") or DS.T("Pines por Rango ▼", "Rank Pins ▼"),
+        130, 24, "ghost", function()
+            subState.mapLegendOpen = not subState.mapLegendOpen; DS.MainFrame.Refresh()
+        end))
+    legBtn:SetPoint("TOPRIGHT", 0, y)
+    y = y - 32
+
+    if subState.mapLegendOpen then
+        local leg = track(DS.UI.CreateCard(c, 632, 34, DS.COLORS.BORDER))
+        leg:SetPoint("TOPLEFT", 0, y)
+        local txt = DS.UI.CreateLabel(leg,
+            DS.T("Visibilidad estricta de arriba hacia abajo: solo ves tu rango (" .. DS.player.rankName .. ") e inferiores en el Mapa (M).",
+                 "Strict top-down visibility: you only see your rank (" .. DS.player.rankName .. ") and below on the World Map (M)."),
+            10, DS.COLORS.GOLD, "LEFT")
+        txt:SetPoint("LEFT", 10, 0)
+        y = y - 40
+    end
+
+    local vis = DS.Map.GetVisibleDeployment()
+    local q = DS.Trim(subState.mapSearch):lower()
+    local list = {}
+    for i = 1, #vis do
+        local m = vis[i]
+        if q == "" or m.name:lower():find(q, 1, true) or DS.Data.ZoneMatchesSearch(m.mapID, "", q) then
+            list[#list + 1] = m
+        end
+    end
+    table.sort(list, function(a, b)
+        if subState.mapSort == "RANK" then
+            if a.rankLvl ~= b.rankLvl then return a.rankLvl < b.rankLvl end
+            return a.name < b.name
+        else
+            local za, zb = DS.Data.GetZoneName(a.mapID), DS.Data.GetZoneName(b.mapID)
+            if za ~= zb then return za < zb end
+            return a.rankLvl < b.rankLvl
+        end
+    end)
+
+    local pageItems, curP, totP = DS.UI.Paginate(list, subState.mapPage, 8)
+    subState.mapPage = curP
+
+    for idx = 1, #pageItems do
+        local m = pageItems[idx]
+        local col = (idx - 1) % 2
+        local row = math.floor((idx - 1) / 2)
+        local rInfo = DS.GetRankInfo(m.rankLvl)
+        local card = track(DS.UI.CreateCard(c, 310, 62, m.inCombat and DS.COLORS.CRIMSON_BRIGHT or DS.COLORS.BORDER))
+        card:SetPoint("TOPLEFT", col * 322, y - row * 68)
+
+        local nLbl = DS.UI.CreateLabel(card, string.format("|c%s%s|r  |c%s%s|r", DS.Data.GetClassHex(m.class), m.name, rInfo.hex, rInfo.name), 11, DS.COLORS.BONE, "LEFT")
+        nLbl:SetPoint("TOPLEFT", 10, -10)
+        local zLbl = DS.UI.CreateLabel(card, string.format("%s (%.1f, %.1f)%s", DS.Data.GetZoneName(m.mapID), m.x or 0, m.y or 0, m.layerID > 0 and (" · L#" .. m.layerID) or ""), 10, DS.COLORS.STEEL_DIM, "LEFT")
+        zLbl:SetPoint("BOTTOMLEFT", 10, 10)
+
+        local mBtn = DS.UI.CreateButton(card, "Map (M)", 64, 22, "ghost", function()
+            DS.Map.FocusLocation(m.mapID, m.x, m.y, m.name, false)
+        end)
+        mBtn:SetPoint("RIGHT", -8, 0)
+    end
+
+    AddPaginator(c, track, curP, totP, function(p) subState.mapPage = p; DS.MainFrame.Refresh() end)
+end
+
+-- ============================================================================
+-- View 7: Rankings (Syndicate Credit Leaderboard)
+-- ============================================================================
+
+local function RenderRankings(c, track)
+    local y = RenderTabGuide(c, track, "RANKINGS", 0)
+
+    local list = {}
+    for _, rec in pairs(DS.db.members) do list[#list + 1] = rec end
+    table.sort(list, function(a, b) return (a.pts or 0) > (b.pts or 0) end)
+
+    local pageItems, curP, totP = DS.UI.Paginate(list, subState.rankPage, 9)
+    subState.rankPage = curP
+
+    for i = 1, #pageItems do
+        local m = pageItems[i]
+        local rankNum = (curP - 1) * 9 + i
+        local rInfo = DS.GetRankInfo(m.rankLvl)
+        local row = track(DS.UI.CreateCard(c, 632, 40, rankNum == 1 and DS.COLORS.GOLD_BRIGHT or DS.COLORS.BORDER))
+        row:SetPoint("TOPLEFT", 0, y)
+
+        local titles = DS.Infamy.GetPlayerTitles(m.name)
+        local tBadge = (#titles > 0) and ("  |cFFC49B3E[" .. titles[1] .. "]|r") or ""
+        local left = DS.UI.CreateLabel(row, string.format("#%d  |c%s%s|r  |c%s%s|r%s", rankNum, DS.Data.GetClassHex(m.class), m.name, rInfo.hex, rInfo.name, tBadge), 11, DS.COLORS.BONE, "LEFT")
+        left:SetPoint("LEFT", 10, 0)
+
+        local right = DS.UI.CreateLabel(row, string.format("Solo:%d  BG:%dW  |cFFC49B3E%d pts|r", m.soloKills or 0, m.bgWins or 0, m.pts or 0), 11, DS.COLORS.STEEL_DIM, "RIGHT")
+        right:SetPoint("RIGHT", -10, 0)
+        y = y - 44
+    end
+
+    AddPaginator(c, track, curP, totP, function(p) subState.rankPage = p; DS.MainFrame.Refresh() end)
+end
+
+-- ============================================================================
+-- View 8: Hall of Infamy (Supreme Crown Strip + 2x2 Paginated Thrones)
+-- ============================================================================
+
+local function RenderInfamy(c, track)
+    DS.Infamy.EnsureInit()
+    local y = RenderTabGuide(c, track, "INFAMY", 0)
+
+    -- Supreme Crown Strip (#1 Champion of Dread)
+    local champDef = DS.INFAMY_TITLES[1]
+    local champSt = DS.db.infamy[champDef.id] or {}
+    local curS, totS, reconq = DS.Infamy.GetReignSummary(champDef.id)
+    local crown = track(DS.UI.CreateCard(c, 632, 56, DS.COLORS.GOLD_BRIGHT))
+    crown:SetPoint("TOPLEFT", 0, y)
+    local cTitle = DS.UI.CreateLabel(crown, "[#1] " .. DS.Infamy.GetTitleLabel("CHAMPION") .. "  —  " .. (champSt.holder or DS.T("Trono Vacante", "Vacant Throne")), 13, DS.COLORS.GOLD_BRIGHT, "LEFT")
+    cTitle:SetPoint("TOPLEFT", 12, -10)
+    local cSub = DS.UI.CreateLabel(crown, string.format("%s · %s: %s · Total: %s (%dx)",
+        DS.GetLang() == "ES" and champDef.descES or champDef.descEN,
+        DS.T("Reinado", "Reign"), DS.FormatDuration(curS), DS.FormatDuration(totS), reconq), 10, DS.COLORS.BONE, "LEFT")
+    cSub:SetPoint("BOTTOMLEFT", 12, 10)
+    y = y - 64
+
+    -- Category filter buttons
+    local cats = {
+        { id = "ALL",   es = "Todos los Tronos",        en = "All Thrones",        w = 130 },
+        { id = "WORLD", es = "Mundo Abierto & Contratos",en = "World PvP & Bounties",w = 175 },
+        { id = "BG",    es = "BGs & Mentoría",          en = "BGs & Mentorship",   w = 140 },
+    }
+    local cx = 0
+    for i = 1, #cats do
+        local ct = cats[i]
+        local b = track(DS.UI.CreateButton(c, DS.GetLang() == "ES" and ct.es or ct.en, ct.w, 22, subState.infamyCat == ct.id and "gold" or "ghost", function()
+            subState.infamyCat = ct.id; subState.infamyPage = 1; DS.MainFrame.Refresh()
+        end))
+        b:SetPoint("TOPLEFT", cx, y)
+        cx = cx + ct.w + 6
+    end
+    y = y - 30
+
+    local list = {}
+    for i = 2, #DS.INFAMY_TITLES do
+        local def = DS.INFAMY_TITLES[i]
+        if subState.infamyCat == "ALL" or def.cat == subState.infamyCat then
+            list[#list + 1] = def
+        end
+    end
+
+    local pageItems, curP, totP = DS.UI.Paginate(list, subState.infamyPage, 4)
+    subState.infamyPage = curP
+
+    for idx = 1, #pageItems do
+        local def = pageItems[idx]
+        local st = DS.db.infamy[def.id] or {}
+        local rCur, rTot, rCnt = DS.Infamy.GetReignSummary(def.id)
+        local col = (idx - 1) % 2
+        local row = math.floor((idx - 1) / 2)
+        local card = track(DS.UI.CreateCard(c, 310, 142, DS.COLORS.CRIMSON))
+        card:SetPoint("TOPLEFT", col * 322, y - row * 150)
+
+        local tLbl = DS.UI.CreateLabel(card, DS.Infamy.GetTitleLabel(def.id), 12, DS.COLORS.GOLD_BRIGHT, "LEFT")
+        tLbl:SetPoint("TOPLEFT", 10, -10)
+        local dLbl = DS.UI.CreateLabel(card, DS.GetLang() == "ES" and def.descES or def.descEN, 10, DS.COLORS.STEEL_DIM, "LEFT")
+        dLbl:SetWidth(290)
+        dLbl:SetPoint("TOPLEFT", 10, -28)
+        local hLbl = DS.UI.CreateLabel(card, (st.holder or DS.T("Vacante", "Vacant")) .. (st.value and st.value > 0 and (" (" .. st.value .. ")") or ""), 12, DS.COLORS.BONE, "LEFT")
+        hLbl:SetPoint("TOPLEFT", 10, -64)
+        local rLbl = DS.UI.CreateLabel(card, string.format("%s: %s · Total: %s (%dx)", DS.T("Actual", "Current"), DS.FormatDuration(rCur), DS.FormatDuration(rTot), rCnt), 10, DS.COLORS.GOLD, "LEFT")
+        rLbl:SetPoint("BOTTOMLEFT", 10, 12)
+    end
+
+    AddPaginator(c, track, curP, totP, function(p) subState.infamyPage = p; DS.MainFrame.Refresh() end)
+end
+
+-- ============================================================================
+-- View 9: Command & Discipline (4 Compact Subtabs incl. Private GM Vault)
+-- ============================================================================
+
+local function RenderCommand(c, track)
+    local y = 0
+    local subs = {
+        { id = "INBOX",     lbl = DS.L("CMD_INBOX"),     w = 160 },
+        { id = "AUDIT",     lbl = DS.L("CMD_AUDIT"),     w = 150 },
+        { id = "BROADCAST", lbl = DS.L("CMD_BROADCAST"), w = 110 },
+    }
+    if DS.IsGM() then
+        subs[#subs + 1] = { id = "GM_VAULT", lbl = DS.L("CMD_GM_VAULT"), w = 115 }
+    end
+
+    local sx = 0
+    for i = 1, #subs do
+        local s = subs[i]
+        local b = track(DS.UI.CreateButton(c, s.lbl, s.w, 24, subState.cmdSub == s.id and "crimson" or "ghost", function()
+            subState.cmdSub = s.id; subState.cmdPage = 1; DS.MainFrame.Refresh()
+        end))
+        b:SetPoint("TOPLEFT", sx, y)
+        sx = sx + s.w + 6
+    end
+    y = y - 34
+
+    if subState.cmdSub == "INBOX" then
+        -- Official Mail Treasurer Config (Indulgencio Diezmos)
+        local tBox = track(DS.UI.CreateCard(c, 632, 34, DS.COLORS.GOLD))
+        tBox:SetPoint("TOPLEFT", 0, y)
+        local tLbl = DS.UI.CreateLabel(tBox, DS.T("Tesorero Oficial (Correo): ", "Official Mail Treasurer: ") .. (DS.db.config.treasurer or "Indulgencio Diezmos"), 11, DS.COLORS.GOLD_BRIGHT, "LEFT")
+        tLbl:SetPoint("LEFT", 10, 0)
+        if DS.IsGM() then
+            local tIn = DS.UI.CreateInput(tBox, 160, 20, DS.db.config.treasurer)
+            tIn:SetPoint("RIGHT", -76, 0)
+            local sv = DS.UI.CreateButton(tBox, DS.T("Guardar", "Save"), 64, 20, "gold", function()
+                if tIn:GetText() ~= "" then DS.Command.SetTreasurer(tIn:GetText()) end
+            end)
+            sv:SetPoint("RIGHT", -6, 0)
+        end
+        y = y - 42
+
+        local pageItems, curP, totP = DS.UI.Paginate(DS.db.applications, subState.cmdPage, 4)
+        subState.cmdPage = curP
+        for i = 1, #pageItems do
+            local app = pageItems[i]
+            local card = track(DS.UI.CreateCard(c, 632, 74, app.archived and DS.COLORS.BORDER or DS.COLORS.CRIMSON))
+            card:SetPoint("TOPLEFT", 0, y)
+            local hdr = DS.UI.CreateLabel(card, string.format("[%s] %s (Lv%d) -> %s %s",
+                app.kind, app.sender, app.senderLevel or 60, app.target ~= "" and app.target or app.service,
+                app.gold > 0 and ("· " .. app.gold .. "g") or ""), 11, DS.COLORS.BONE, "LEFT")
+            hdr:SetPoint("TOPLEFT", 10, -8)
+            local nLbl = DS.UI.CreateLabel(card, app.notes or "", 10, DS.COLORS.STEEL_DIM, "LEFT")
+            nLbl:SetPoint("TOPLEFT", 10, -28)
+
+            if app.kind == "HIRE" and not app.archived then
+                local pub = DS.UI.CreateButton(card, DS.T("Publicar", "Publish"), 76, 20, "gold", function() DS.Command.ApproveHireToBoard(app.id) end)
+                pub:SetPoint("BOTTOMLEFT", 10, 8)
+            end
+            local blk = DS.UI.CreateButton(card, DS.T("Moroso", "Blacklist"), 74, 20, "crimson", function() DS.Bounties.SetClientStatus(app.sender, "DEFAULTER", "Unpaid") end)
+            blk:SetPoint("BOTTOMRIGHT", -166, 8)
+            local arc = DS.UI.CreateButton(card, app.archived and DS.T("Restaurar", "Restore") or DS.T("Archivar", "Archive"), 74, 20, "ghost", function() DS.Command.ToggleArchiveApp(app.id) end)
+            arc:SetPoint("BOTTOMRIGHT", -86, 8)
+            local del = DS.UI.CreateButton(card, DS.T("Quitar", "Delete"), 68, 20, "ghost", function() DS.Command.DeleteApp(app.id) end)
+            del:SetPoint("BOTTOMRIGHT", -10, 8)
+            y = y - 80
+        end
+        AddPaginator(c, track, curP, totP, function(p) subState.cmdPage = p; DS.MainFrame.Refresh() end)
+
+    elseif subState.cmdSub == "AUDIT" then
+        local ping = track(DS.UI.CreateButton(c, DS.T("Lanzar Auditoría de Addon", "Run Addon Audit Ping"), 200, 26, "crimson", function()
+            DS.Comm.RequestAudit()
+            DS.Print(DS.T("Auditoría enviada a todos los conectados.", "Audit ping sent to all online members."))
+        end))
+        ping:SetPoint("TOPLEFT", 0, y)
+        y = y - 36
+
+        local list = {}
+        for _, m in pairs(DS.db.members) do if m.online then list[#list + 1] = m end end
+        local pageItems, curP, totP = DS.UI.Paginate(list, subState.cmdPage, 7)
+        subState.cmdPage = curP
+        for i = 1, #pageItems do
+            local m = pageItems[i]
+            local row = track(DS.UI.CreateCard(c, 632, 40, m.version == DS.VERSION and DS.COLORS.GREEN or DS.COLORS.GOLD))
+            row:SetPoint("TOPLEFT", 0, y)
+            local l = DS.UI.CreateLabel(row, m.name .. " (" .. DS.GetRankInfo(m.rankLvl).name .. ")", 11, DS.COLORS.BONE, "LEFT")
+            l:SetPoint("LEFT", 10, 0)
+            local r = DS.UI.CreateLabel(row, m.version ~= "" and ("v" .. m.version) or DS.T("Sin respuesta", "No response"), 11, m.version == DS.VERSION and DS.COLORS.GREEN or DS.COLORS.CRIMSON_BRIGHT, "RIGHT")
+            r:SetPoint("RIGHT", -10, 0)
+            y = y - 46
+        end
+        AddPaginator(c, track, curP, totP, function(p) subState.cmdPage = p; DS.MainFrame.Refresh() end)
+
+    elseif subState.cmdSub == "BROADCAST" then
+        local tIn = track(DS.UI.CreateInput(c, 220, 24, DS.T("Título del aviso oficial", "Official broadcast title")))
+        tIn:SetPoint("TOPLEFT", 0, y)
+        local bIn = track(DS.UI.CreateInput(c, 290, 24, DS.T("Mensaje para toda la hermandad...", "Message for the guild...")))
+        bIn:SetPoint("LEFT", tIn, "RIGHT", 6, 0)
+        local sendB = track(DS.UI.CreateButton(c, DS.L("SEND"), 108, 24, "crimson", function()
+            if DS.Command.SendBroadcast("DECREE", tIn:GetText(), bIn:GetText()) then
+                tIn:SetText(""); bIn:SetText("")
+            end
+        end))
+        sendB:SetPoint("LEFT", bIn, "RIGHT", 6, 0)
+        y = y - 36
+
+        local pageItems, curP, totP = DS.UI.Paginate(DS.db.broadcasts, subState.cmdPage, 4)
+        subState.cmdPage = curP
+        for i = 1, #pageItems do
+            local bc = pageItems[i]
+            local card = track(DS.UI.CreateCard(c, 632, 74, DS.COLORS.GOLD))
+            card:SetPoint("TOPLEFT", 0, y)
+            local h = DS.UI.CreateLabel(card, "[" .. bc.category .. "] " .. bc.title .. " · " .. bc.author, 11, DS.COLORS.GOLD_BRIGHT, "LEFT")
+            h:SetPoint("TOPLEFT", 10, -8)
+            local b = DS.UI.CreateLabel(card, bc.body, 10, DS.COLORS.BONE, "LEFT")
+            b:SetWidth(520)
+            b:SetPoint("TOPLEFT", 10, -28)
+            local del = DS.UI.CreateButton(card, DS.T("Borrar", "Delete"), 68, 20, "ghost", function() DS.Command.DeleteBroadcast(bc.id) end)
+            del:SetPoint("RIGHT", -10, 0)
+            y = y - 80
+        end
+        AddPaginator(c, track, curP, totP, function(p) subState.cmdPage = p; DS.MainFrame.Refresh() end)
+
+    elseif subState.cmdSub == "GM_VAULT" and DS.IsGM() then
+        local aBtn = track(DS.UI.CreateButton(c, DS.L("GM_ACTIVE"), 130, 22, subState.gmFolder == "ACTIVE" and "gold" or "ghost", function()
+            subState.gmFolder = "ACTIVE"; subState.cmdPage = 1; DS.MainFrame.Refresh()
+        end))
+        aBtn:SetPoint("TOPLEFT", 0, y)
+        local arBtn = track(DS.UI.CreateButton(c, DS.L("GM_ARCHIVED"), 110, 22, subState.gmFolder == "ARCHIVED" and "gold" or "ghost", function()
+            subState.gmFolder = "ARCHIVED"; subState.cmdPage = 1; DS.MainFrame.Refresh()
+        end))
+        arBtn:SetPoint("LEFT", aBtn, "RIGHT", 6, 0)
+        local batchBtn = track(DS.UI.CreateButton(c, DS.T("Archivar resueltos", "Archive resolved"), 140, 22, "ghost", function()
+            DS.Command.ArchiveAllResolvedGM()
+        end))
+        batchBtn:SetPoint("TOPRIGHT", 0, y)
+        y = y - 32
+
+        local list = {}
+        for i = 1, #DS.db.gmInbox do
+            local it = DS.db.gmInbox[i]
+            local matchFolder = (subState.gmFolder == "ACTIVE" and not it.archived) or (subState.gmFolder == "ARCHIVED" and it.archived)
+            if matchFolder then list[#list + 1] = it end
+        end
+
+        local pageItems, curP, totP = DS.UI.Paginate(list, subState.cmdPage, 3)
+        subState.cmdPage = curP
+        for i = 1, #pageItems do
+            local it = pageItems[i]
+            local card = track(DS.UI.CreateCard(c, 632, 108, it.status == "RESOLVED" and DS.COLORS.GREEN or DS.COLORS.CRIMSON))
+            card:SetPoint("TOPLEFT", 0, y)
+            local h = DS.UI.CreateLabel(card, string.format("[%s · %s] %s  ·  %s", it.category, it.status, it.sender, it.diag or ""), 11, DS.COLORS.GOLD_BRIGHT, "LEFT")
+            h:SetPoint("TOPLEFT", 10, -8)
+            local body = DS.UI.CreateLabel(card, it.text, 11, DS.COLORS.BONE, "LEFT")
+            body:SetWidth(600)
+            body:SetPoint("TOPLEFT", 10, -28)
+
+            local r1 = DS.UI.CreateButton(card, DS.T("Leído", "Read"), 68, 20, "ghost", function() DS.Command.UpdateGMItem(it.id, "READ") end)
+            r1:SetPoint("BOTTOMLEFT", 10, 8)
+            local r2 = DS.UI.CreateButton(card, DS.T("Resolver", "Resolve"), 78, 20, "gold", function() DS.Command.UpdateGMItem(it.id, "RESOLVE") end)
+            r2:SetPoint("LEFT", r1, "RIGHT", 6, 0)
+            local r3 = DS.UI.CreateButton(card, it.archived and DS.T("Restaurar", "Restore") or DS.T("Archivar", "Archive"), 78, 20, "ghost", function()
+                DS.Command.UpdateGMItem(it.id, it.archived and "RESTORE" or "ARCHIVE")
+            end)
+            r3:SetPoint("LEFT", r2, "RIGHT", 6, 0)
+            local r4 = DS.UI.CreateButton(card, DS.T("Quitar", "Delete"), 68, 20, "crimson", function() DS.Command.UpdateGMItem(it.id, "DELETE") end)
+            r4:SetPoint("BOTTOMRIGHT", -10, 8)
+            y = y - 116
+        end
+        AddPaginator(c, track, curP, totP, function(p) subState.cmdPage = p; DS.MainFrame.Refresh() end)
+    end
+end
+
+-- ============================================================================
+-- Public Portal (Outsiders: Hire the Syndicate & Apply to the Guild)
+-- ============================================================================
+
+local function RenderPublicPortal(c, track)
+    local y = 0
+    if subState.publicTab == "HIRE" then
+        local hdr = track(DS.UI.CreateLabel(c, DS.L("TAB_HIRE"), 15, DS.COLORS.GOLD_BRIGHT, "LEFT"))
+        hdr:SetPoint("TOPLEFT", 0, y)
+        y = y - 28
+
+        local note = track(DS.UI.CreateLabel(c, DS.L("HIRE_PAY_NOTE", DS.db.config.treasurer or "Indulgencio Diezmos"), 10, DS.COLORS.STEEL_DIM, "LEFT"))
+        note:SetWidth(620)
+        note:SetPoint("TOPLEFT", 0, y)
+        y = y - 34
+
+        local l1 = track(DS.UI.CreateLabel(c, DS.L("HIRE_TARGET"), 11, DS.COLORS.BONE, "LEFT"))
+        l1:SetPoint("TOPLEFT", 0, y)
+        local tIn = track(DS.UI.CreateInput(c, 300, 24, "Alliance Target"))
+        tIn:SetPoint("TOPLEFT", 0, y - 18)
+
+        local l2 = track(DS.UI.CreateLabel(c, DS.L("HIRE_GOLD"), 11, DS.COLORS.GOLD, "LEFT"))
+        l2:SetPoint("TOPLEFT", 320, y)
+        local gIn = track(DS.UI.CreateInput(c, 120, 24, "25"))
+        gIn:SetPoint("TOPLEFT", 320, y - 18)
+        y = y - 56
+
+        local l3 = track(DS.UI.CreateLabel(c, DS.L("HIRE_ZONE"), 11, DS.COLORS.BONE, "LEFT"))
+        l3:SetPoint("TOPLEFT", 0, y)
+        local zIn = track(DS.UI.CreateInput(c, 300, 24, "Burning Steppes / Riverglades"))
+        zIn:SetPoint("TOPLEFT", 0, y - 18)
+        y = y - 56
+
+        local l4 = track(DS.UI.CreateLabel(c, DS.L("HIRE_NOTES"), 11, DS.COLORS.BONE, "LEFT"))
+        l4:SetPoint("TOPLEFT", 0, y)
+        local nIn = track(DS.UI.CreateInput(c, 600, 56, ""))
+        nIn:SetPoint("TOPLEFT", 0, y - 18)
+        y = y - 92
+
+        local subBtn = track(DS.UI.CreateButton(c, DS.L("HIRE_SUBMIT"), 240, 32, "crimson", function()
+            local ok, info = DS.Command.SubmitPublicHire("KILL", tIn:GetText(), zIn:GetText(), gIn:GetText(), nIn:GetText())
+            if ok then
+                DS.Print(DS.T("Encargo verificado enviado a " .. tostring(info) .. ".", "Verified contract sent to " .. tostring(info) .. "."))
+                tIn:SetText(""); nIn:SetText("")
+            end
+        end))
+        subBtn:SetPoint("TOPLEFT", 0, y)
+    else
+        -- Apply to the Guild (Ceremonial Quote + 3 Pillars + Verified Application)
+        local qBox = track(DS.UI.CreateCard(c, 632, 74, DS.COLORS.CRIMSON))
+        qBox:SetPoint("TOPLEFT", 0, y)
+        local qTxt = DS.UI.CreateLabel(qBox, DS.L("PUBLIC_OATH_QUOTE"), 12, DS.COLORS.GOLD_BRIGHT, "CENTER")
+        qTxt:SetWidth(600)
+        qTxt:SetPoint("CENTER", 0, 0)
+        y = y - 86
+
+        local pillars = {
+            DS.T("1. Sangre y Nivel 40+", "1. Blood & Level 40+"),
+            DS.T("2. Pruebas en 30 Días", "2. 30-Day Trials"),
+            DS.T("3. Rango Slayer 100%",  "3. Slayer 100% Access"),
+        }
+        for i = 1, 3 do
+            local p = track(DS.UI.CreateCard(c, 204, 42, DS.COLORS.BORDER))
+            p:SetPoint("TOPLEFT", (i - 1) * 214, y)
+            local pl = DS.UI.CreateLabel(p, pillars[i], 11, DS.COLORS.BONE, "CENTER")
+            pl:SetPoint("CENTER", 0, 0)
+        end
+        y = y - 58
+
+        local selBr = "COMBAT"
+        local bC, bH
+        bC = track(DS.UI.CreateButton(c, DS.L("TRIAL_BRANCH_COMBAT"), 210, 26, "crimson", function()
+            selBr = "COMBAT"
+            DS.UI.ApplyBackdrop(bC, DS.COLORS.CRIMSON, DS.COLORS.GOLD, 1)
+            DS.UI.ApplyBackdrop(bH, DS.COLORS.OBSIDIAN_LITE, DS.COLORS.BORDER, 1)
+        end))
+        bC:SetPoint("TOPLEFT", 0, y)
+        bH = track(DS.UI.CreateButton(c, DS.L("TRIAL_BRANCH_HEALER"), 180, 26, "ghost", function()
+            selBr = "HEALER"
+            DS.UI.ApplyBackdrop(bH, DS.COLORS.CRIMSON, DS.COLORS.GOLD, 1)
+            DS.UI.ApplyBackdrop(bC, DS.COLORS.OBSIDIAN_LITE, DS.COLORS.BORDER, 1)
+        end))
+        bH:SetPoint("LEFT", bC, "RIGHT", 8, 0)
+        y = y - 40
+
+        local nLbl = track(DS.UI.CreateLabel(c, DS.L("APPLY_NOTE"), 11, DS.COLORS.BONE, "LEFT"))
+        nLbl:SetPoint("TOPLEFT", 0, y)
+        local nIn = track(DS.UI.CreateInput(c, 600, 66, ""))
+        nIn:SetPoint("TOPLEFT", 0, y - 18)
+        y = y - 104
+
+        local sendA = track(DS.UI.CreateButton(c, DS.L("APPLY_SUBMIT"), 240, 32, "crimson", function()
+            local ok, info = DS.Command.SubmitPublicApplication(selBr, nIn:GetText())
+            if ok then
+                DS.Print(DS.T("Postulación verificada enviada a " .. tostring(info) .. ".", "Verified application sent to " .. tostring(info) .. "."))
+                nIn:SetText("")
+            end
+        end))
+        sendA:SetPoint("TOPLEFT", 0, y)
+    end
+end
+
+-- ============================================================================
+-- Main Window Shell Builder (860x580 Fixed Height)
+-- ============================================================================
+
+local function BuildMainFrame()
+    if frame then return frame end
+    local f = DS.UI.CreatePanel("DreadSyndicateMainFrame", _G.UIParent, 860, 580, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON, 2)
+    f:SetPoint("CENTER")
+    f:SetFrameStrata("MEDIUM")
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    f:Hide()
+
+    -- Prestige Header (56px height)
+    f.header = DS.UI.CreatePanel(nil, f, 856, 56, DS.COLORS.OBSIDIAN_CARD, DS.COLORS.BORDER, 1)
+    f.header:SetPoint("TOP", 0, -2)
+
+    f.emblem = DS.UI.CreateEmblem(f.header, 38, false)
+    f.emblem:SetPoint("LEFT", 12, 0)
+
+    f.brand = DS.UI.CreateLabel(f.header, "|cFF9E121BDREAD|r |cFFD8D2C5SYNDICATE|r", 15, DS.COLORS.BONE, "LEFT")
+    f.brand:SetPoint("TOPLEFT", f.emblem, "TOPRIGHT", 10, -2)
+
+    f.subInfo = DS.UI.CreateLabel(f.header, "", 11, DS.COLORS.GOLD, "LEFT")
+    f.subInfo:SetPoint("BOTTOMLEFT", f.emblem, "BOTTOMRIGHT", 10, 2)
+
+    f.layerBadge = DS.UI.CreateLabel(f.header, "", 11, DS.COLORS.STEEL_DIM, "RIGHT")
+    f.layerBadge:SetPoint("RIGHT", -68, 0)
+
+    f.helpBtn = DS.UI.CreateButton(f.header, "?", 24, 24, "ghost", function()
+        subState.showGuide = not subState.showGuide
+        DS.MainFrame.Refresh()
+    end)
+    f.helpBtn:SetPoint("RIGHT", -36, 0)
+
+    f.closeBtn = DS.UI.CreateButton(f.header, "X", 24, 24, "crimson", function() f:Hide() end)
+    f.closeBtn:SetPoint("RIGHT", -8, 0)
+
+    -- Left Sidebar (196px width)
+    f.sidebar = DS.UI.CreatePanel(nil, f, 196, 518, DS.COLORS.OBSIDIAN_CARD, DS.COLORS.BORDER, 1)
+    f.sidebar:SetPoint("TOPLEFT", 2, -60)
+
+    -- Right Content Area (652px width)
+    f.content = _G.CreateFrame("Frame", nil, f)
+    f.content:SetPoint("TOPLEFT", 208, -68)
+    f.content:SetSize(636, 502)
+
+    frame = f
+    return f
+end
+
+function DS.MainFrame.Refresh()
+    if not DS.db then return end
+    local f = BuildMainFrame()
+
+    -- Header Identity + Active Hall of Infamy Titles
+    local rInfo = DS.GetRankInfo(DS.player.rankLvl)
+    local titles = DS.IsMember() and DS.Infamy and DS.Infamy.GetPlayerTitles(DS.player.name) or {}
+    local titleStr = (#titles > 0) and ("  ·  |cFFC49B3E" .. table.concat(titles, " · ") .. "|r") or ""
+    if DS.IsMember() then
+        f.subInfo:SetText(string.format("|c%s%s|r  ·  |c%s%s|r%s",
+            DS.Data.GetClassHex(DS.player.class), DS.player.name, rInfo.hex, rInfo.name, titleStr))
+    else
+        f.subInfo:SetText(DS.T("Portal Público Externo · ", "External Public Portal · ") .. DS.player.name)
+    end
+    f.layerBadge:SetText(DS.player.layerID and ("Layer #" .. DS.player.layerID) or ("v" .. DS.VERSION))
+
+    -- Rebuild Sidebar
+    DS.UI.ClearChildren(f.sidebar)
+    local sTrack = function(w) return DS.UI.TrackChild(f.sidebar, w) end
+    local sy = -10
+
+    if DS.IsMember() then
+        for i = 1, #MEMBER_TABS do
+            local tab = MEMBER_TABS[i]
+            if not tab.commandOnly or DS.IsCommand() then
+                local locked = DS.IsProspect() and not tab.prospectAllowed
+                local lbl = (locked and "[X] " or "") .. DS.L(tab.label)
+                local style = (activeTab == tab.id) and "crimson" or "ghost"
+                local btn = sTrack(DS.UI.CreateButton(f.sidebar, lbl, 180, 28, style, function()
+                    if locked then
+                        DS.Print(DS.L("LOCKED_PROSPECT"))
+                        return
+                    end
+                    activeTab = tab.id
+                    subState.showGuide = false
+                    DS.MainFrame.Refresh()
+                end))
+                btn:SetPoint("TOP", 0, sy)
+                sy = sy - 33
+            end
+        end
+
+        -- Bottom-left Sealed Blood Oath Badge (single clean location)
+        if DS.char and DS.char.oathSigned then
+            local sealBtn = sTrack(DS.UI.CreateButton(f.sidebar, DS.L("OATH_SEALED"), 180, 24, "gold", function()
+                DS.Overlays.ShowOnboarding(3, true)
+            end))
+            sealBtn:SetPoint("BOTTOM", 0, 68)
+        end
+    else
+        local pTabs = {
+            { id = "HIRE",  lbl = DS.L("TAB_HIRE") },
+            { id = "APPLY", lbl = DS.L("TAB_APPLY") },
+        }
+        for i = 1, #pTabs do
+            local pt = pTabs[i]
+            local btn = sTrack(DS.UI.CreateButton(f.sidebar, pt.lbl, 180, 32, subState.publicTab == pt.id and "crimson" or "ghost", function()
+                subState.publicTab = pt.id
+                DS.MainFrame.Refresh()
+            end))
+            btn:SetPoint("TOP", 0, sy)
+            sy = sy - 38
+        end
+    end
+
+    -- Fixed ES | EN Language Switcher right ABOVE Report Bug/Idea (never moves top header)
+    local esBtn = sTrack(DS.UI.CreateButton(f.sidebar, "ES", 86, 22, DS.GetLang() == "ES" and "crimson" or "ghost", function()
+        DS.SetLang("ES")
+    end))
+    esBtn:SetPoint("BOTTOMLEFT", 8, 38)
+
+    local enBtn = sTrack(DS.UI.CreateButton(f.sidebar, "EN", 86, 22, DS.GetLang() == "EN" and "crimson" or "ghost", function()
+        DS.SetLang("EN")
+    end))
+    enBtn:SetPoint("BOTTOMRIGHT", -8, 38)
+
+    -- Bottom Report Bug / Idea Button (private GM Vault)
+    local repBtn = sTrack(DS.UI.CreateButton(f.sidebar, DS.L("REPORT_BTN"), 180, 24, "ghost", function()
+        DS.Overlays.ShowFeedbackModal()
+    end))
+    repBtn:SetPoint("BOTTOM", 0, 8)
+
+    -- Rebuild Main Content Panel
+    DS.UI.ClearChildren(f.content)
+    local cTrack = function(w) return DS.UI.TrackChild(f.content, w) end
+
+    if not DS.IsMember() then
+        RenderPublicPortal(f.content, cTrack)
+    elseif activeTab == "OVERVIEW" then
+        RenderOverview(f.content, cTrack)
+    elseif activeTab == "LEDGER" then
+        RenderLedger(f.content, cTrack)
+    elseif activeTab == "BOUNTIES" then
+        RenderBounties(f.content, cTrack)
+    elseif activeTab == "BGS" then
+        RenderBGs(f.content, cTrack)
+    elseif activeTab == "OPS" then
+        RenderOps(f.content, cTrack)
+    elseif activeTab == "MAP" then
+        RenderMap(f.content, cTrack)
+    elseif activeTab == "RANKINGS" then
+        RenderRankings(f.content, cTrack)
+    elseif activeTab == "INFAMY" then
+        RenderInfamy(f.content, cTrack)
+    elseif activeTab == "COMMAND" and DS.IsCommand() then
+        RenderCommand(f.content, cTrack)
+    else
+        activeTab = "OVERVIEW"
+        RenderOverview(f.content, cTrack)
+    end
+end
+
+function DS.MainFrame.Open()
+    if not DS.db or not DS.char then return end
+    -- First-Launch Flow: Step 1 Language -> Step 2 Rank Recognition -> Step 3 Blood Oath
+    if not DS.db.lang then
+        DS.Overlays.ShowOnboarding(1, false)
+        return
+    end
+    if DS.IsMember() and not DS.char.oathSigned then
+        DS.Overlays.ShowOnboarding(2, false)
+        return
+    end
+
+    local f = BuildMainFrame()
+    DS.MainFrame.Refresh()
+    f:Show()
+    -- Display any offline alerts queued while player was logged off
+    if DS.Overlays and DS.Overlays.FlushPendingAlerts then
+        DS.Overlays.FlushPendingAlerts()
+    end
+end
+
+function DS.MainFrame.Toggle()
+    if frame and frame:IsShown() then
+        frame:Hide()
+    else
+        DS.MainFrame.Open()
+    end
+end
+
+-- Event Subscriptions
+DS.RegisterCallback("TOGGLE_MAIN_FRAME", function() DS.MainFrame.Toggle() end)
+DS.RegisterCallback("OPEN_MAIN_FRAME", function() DS.MainFrame.Open() end)
+
+local refreshEvents = {
+    "LANG_CHANGED", "PLAYER_INFO_UPDATED", "TRIALS_UPDATED", "LEDGER_UPDATED",
+    "BOUNTIES_UPDATED", "BG_HISTORY_UPDATED", "OPS_UPDATED", "MAP_UPDATED",
+    "INFAMY_UPDATED", "COMMAND_UPDATED", "ROSTER_UPDATED", "LAYER_UPDATED",
+}
+for i = 1, #refreshEvents do
+    DS.RegisterCallback(refreshEvents[i], function()
+        if frame and frame:IsShown() then DS.MainFrame.Refresh() end
+    end)
+end

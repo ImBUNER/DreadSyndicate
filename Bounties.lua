@@ -1,0 +1,615 @@
+-- DreadSyndicate: Bounties, Vendettas, 40/60/70 Economy, VIP Lock, Dual Layer Hopping,
+-- Execution Certificates (Indulgencio Diezmos), Defaulter Blacklist & SOS Anti-Panic Beacon
+
+local _, DS = ...
+DS.Bounties = {}
+
+local lastSosAt = 0
+local sosMutedUntil = 0
+
+-- ============================================================================
+-- Economy & Quota Helpers
+-- ============================================================================
+
+function DS.Bounties.GetSplit(gold, rankLvl)
+    gold = math.max(0, math.floor(DS.SafeNum(gold, 0)))
+    local info = DS.GetRankInfo(rankLvl ~= nil and rankLvl or DS.player.rankLvl)
+    local share = info.bountyShare or 0
+    local hunterGold = math.floor(gold * share + 0.5)
+    local treasuryGold = math.max(0, gold - hunterGold)
+    return hunterGold, treasuryGold, math.floor(share * 100 + 0.5)
+end
+
+function DS.Bounties.IsVIPContract(entry)
+    if not entry or entry.kind ~= "BOUNTY" then return false end
+    local threshold = (DS.db and DS.db.config and DS.db.config.vipThresholdGold) or 25
+    return (entry.gold or 0) >= threshold or entry.service == "ESCORT" or entry.service == "MERC"
+end
+
+function DS.Bounties.CanClaim(entry)
+    if not entry or entry.status ~= "ACTIVE" then return false, "INACTIVE" end
+    if DS.IsProspect() then return false, "PROSPECT_LOCKED" end
+    if DS.Bounties.IsVIPContract(entry) and not DS.IsReaperOrHigher() then
+        return false, "VIP_ONLY"
+    end
+    entry.hunters = entry.hunters or {}
+    -- Purge expired 30-min reservations
+    local now = DS.Now()
+    local active = {}
+    for i = 1, #entry.hunters do
+        local h = entry.hunters[i]
+        if (now - (h.claimedAt or 0)) < 1800 then
+            active[#active + 1] = h
+            if h.name == DS.player.name then
+                return false, "ALREADY_CLAIMED"
+            end
+        end
+    end
+    entry.hunters = active
+    if #entry.hunters >= 2 then
+        return false, "FULL"
+    end
+    return true, "OK"
+end
+
+function DS.Bounties.GetWeeklyVendettaInfo()
+    local info = DS.GetRankInfo(DS.player.rankLvl)
+    local quota = info.vendettaQuota
+    if quota == nil then
+        return nil, 0, true -- Unlimited (Command)
+    end
+    local curWeek = DS.WeekKey()
+    if DS.char.vendettaWeek ~= curWeek then
+        DS.char.vendettaWeek = curWeek
+        DS.char.vendettaUsed = 0
+    end
+    local used = DS.char.vendettaUsed or 0
+    local rem = math.max(0, quota - used)
+    return quota, rem, rem > 0
+end
+
+-- ============================================================================
+-- Client Reputation & Permanent Defaulter Blacklist
+-- ============================================================================
+
+function DS.Bounties.GetClientStatus(clientName)
+    clientName = DS.NormalizeName(clientName)
+    if clientName == "" or not DS.db then return "NEW" end
+    local rec = DS.db.clients[clientName]
+    return rec and rec.status or "NEW"
+end
+
+function DS.Bounties.IsDefaulter(clientName)
+    return DS.Bounties.GetClientStatus(clientName) == "DEFAULTER"
+end
+
+function DS.Bounties.SetClientStatus(clientName, status, note)
+    if not DS.IsCommand() then return false end
+    clientName = DS.NormalizeName(clientName)
+    if clientName == "" then return false end
+    local rec = DS.db.clients[clientName] or { status = "NEW", paidCount = 0, totalGold = 0 }
+    rec.status = status
+    if note then rec.notes = note end
+    rec.flaggedAt = DS.Now()
+    rec.flaggedBy = DS.player.name
+    DS.db.clients[clientName] = rec
+    DS.Comm.SendGuild("CL_STAT", { clientName, status, DS.player.name, note or "" })
+    DS.FireCallback("BOUNTIES_UPDATED")
+    DS.FireCallback("COMMAND_UPDATED")
+    return true
+end
+
+-- ============================================================================
+-- Publishing Bounties & Vendettas (Automatic 48h & Manual Weekly Quota)
+-- ============================================================================
+
+local function CleanupExpired()
+    if not DS.db then return end
+    local now = DS.Now()
+    for i = #DS.db.bounties, 1, -1 do
+        local b = DS.db.bounties[i]
+        if b.status == "ACTIVE" and b.expiresAt and now > b.expiresAt then
+            b.status = "EXPIRED"
+        end
+    end
+end
+
+function DS.Bounties.FindActiveTarget(targetName)
+    if not DS.db then return nil end
+    CleanupExpired()
+    targetName = DS.NormalizeName(targetName):lower()
+    if targetName == "" then return nil end
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b.status == "ACTIVE" and b.target:lower() == targetName then
+            return b
+        end
+    end
+    return nil
+end
+
+function DS.Bounties.PublishAutoVendetta(targetName, targetClass, targetLevel, mapID, x, y, victimName, fromNetwork)
+    if not DS.db then return nil end
+    targetName = DS.NormalizeName(targetName)
+    if targetName == "" then return nil end
+
+    -- Avoid duplicating an already active vendetta on the same target
+    local existing = DS.Bounties.FindActiveTarget(targetName)
+    if existing then
+        existing.mapID = mapID or existing.mapID
+        existing.x = x or existing.x
+        existing.y = y or existing.y
+        existing.spottedAt = DS.Now()
+        existing.expiresAt = DS.Now() + 48 * 3600
+        DS.FireCallback("BOUNTIES_UPDATED")
+        return existing
+    end
+
+    local entry = {
+        id = DS.GenID("VEND"),
+        kind = "VENDETTA",
+        service = "KILL",
+        status = "ACTIVE",
+        target = targetName,
+        targetClass = targetClass or "WARRIOR",
+        targetLevel = targetLevel or 60,
+        gold = 0,
+        client = victimName or DS.player.name,
+        postedBy = victimName or DS.player.name,
+        mapID = mapID or 0,
+        x = x or 0,
+        y = y or 0,
+        layerID = DS.player.layerID or 0,
+        createdAt = DS.Now(),
+        spottedAt = DS.Now(),
+        expiresAt = DS.Now() + 48 * 3600,
+        hunters = {},
+        auto = true,
+    }
+    table.insert(DS.db.bounties, 1, entry)
+    if not fromNetwork then
+        DS.Comm.SendGuild("BNT_ADD", {
+            entry.id, "VENDETTA", "KILL", entry.target, entry.targetClass, tostring(entry.targetLevel),
+            "0", entry.client, entry.postedBy, tostring(entry.mapID), tostring(entry.x), tostring(entry.y),
+            tostring(entry.layerID), "",
+        })
+    end
+    DS.FireCallback("BOUNTIES_UPDATED")
+    return entry
+end
+
+function DS.Bounties.PublishManualVendetta(targetName, targetClass, mapID, notes)
+    local quota, rem, allowed = DS.Bounties.GetWeeklyVendettaInfo()
+    if not allowed then
+        DS.Print(DS.T("Has agotado tu cuota semanal de Vendettas manuales.", "You have exhausted your weekly manual Vendetta quota."))
+        return nil, "QUOTA"
+    end
+    targetName = DS.NormalizeName(targetName)
+    if targetName == "" then return nil, "EMPTY" end
+
+    if quota ~= nil then
+        DS.char.vendettaUsed = (DS.char.vendettaUsed or 0) + 1
+    end
+
+    local curMap, x, y = DS.Data.GetCurrentPlayerLocation()
+    local entry = {
+        id = DS.GenID("MVEND"),
+        kind = "VENDETTA",
+        service = "KILL",
+        status = "ACTIVE",
+        target = targetName,
+        targetClass = targetClass or "WARRIOR",
+        targetLevel = 60,
+        gold = 0,
+        client = DS.player.name,
+        postedBy = DS.player.name,
+        mapID = (mapID and mapID > 0) and mapID or curMap,
+        x = x,
+        y = y,
+        layerID = DS.player.layerID or 0,
+        notes = DS.SafeStr(notes, ""),
+        createdAt = DS.Now(),
+        spottedAt = 0,
+        expiresAt = DS.Now() + 48 * 3600,
+        hunters = {},
+        auto = false,
+    }
+    table.insert(DS.db.bounties, 1, entry)
+    DS.Comm.SendGuild("BNT_ADD", {
+        entry.id, "VENDETTA", "KILL", entry.target, entry.targetClass, "60",
+        "0", entry.client, entry.postedBy, tostring(entry.mapID), tostring(entry.x), tostring(entry.y),
+        tostring(entry.layerID), entry.notes,
+    })
+    DS.FireCallback("BOUNTIES_UPDATED")
+    return entry
+end
+
+function DS.Bounties.PublishContract(data)
+    if not DS.IsCommand() then return nil, "NO_PERM" end
+    local targetName = DS.NormalizeName(data.target or "")
+    local clientName = DS.NormalizeName(data.client or "")
+    if targetName == "" or clientName == "" then return nil, "INVALID" end
+    if DS.Bounties.IsDefaulter(clientName) then return nil, "DEFAULTER" end
+
+    local entry = {
+        id = DS.GenID("BNT"),
+        kind = "BOUNTY",
+        service = data.service or "KILL",
+        status = "ACTIVE",
+        target = targetName,
+        targetClass = data.targetClass or "WARRIOR",
+        targetLevel = tonumber(data.targetLevel) or 60,
+        gold = math.max(0, math.floor(tonumber(data.gold) or 0)),
+        client = clientName,
+        postedBy = DS.player.name,
+        mapID = tonumber(data.mapID) or 0,
+        x = tonumber(data.x) or 0,
+        y = tonumber(data.y) or 0,
+        layerID = tonumber(data.layerID) or 0,
+        notes = DS.SafeStr(data.notes, ""),
+        createdAt = DS.Now(),
+        spottedAt = 0,
+        expiresAt = DS.Now() + 48 * 3600,
+        hunters = {},
+    }
+    table.insert(DS.db.bounties, 1, entry)
+    DS.Comm.SendGuild("BNT_ADD", {
+        entry.id, "BOUNTY", entry.service, entry.target, entry.targetClass, tostring(entry.targetLevel),
+        tostring(entry.gold), entry.client, entry.postedBy, tostring(entry.mapID), tostring(entry.x), tostring(entry.y),
+        tostring(entry.layerID), entry.notes,
+    })
+    DS.FireCallback("BOUNTIES_UPDATED")
+    return entry
+end
+
+-- ============================================================================
+-- Claiming Hunts (Max 2 Hunters) & Dual Layer Hopping (Plan A / Plan B)
+-- ============================================================================
+
+function DS.Bounties.Claim(bountyId)
+    local entry = nil
+    for i = 1, #DS.db.bounties do
+        if DS.db.bounties[i].id == bountyId then entry = DS.db.bounties[i]; break end
+    end
+    local ok, reason = DS.Bounties.CanClaim(entry)
+    if not ok then return false, reason end
+
+    table.insert(entry.hunters, {
+        name = DS.player.name,
+        rankLvl = DS.player.rankLvl,
+        claimedAt = DS.Now(),
+    })
+
+    DS.Comm.SendGuild("BNT_CLM", { entry.id, DS.player.name, tostring(DS.player.rankLvl) })
+
+    -- Automatically offer Plan A layer ping to external client if it's a gold contract
+    if entry.kind == "BOUNTY" and entry.client and entry.client ~= "" and entry.client ~= DS.player.name then
+        DS.Bounties.RequestPlanALayer(entry.id)
+    end
+
+    DS.FireCallback("BOUNTIES_UPDATED")
+    return true
+end
+
+function DS.Bounties.RequestPlanALayer(bountyId)
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b.id == bountyId and b.client and b.client ~= "" then
+            DS.Comm.SendWhisper(b.client, "LAY_REQ", { b.id, DS.player.name, b.target }, 10)
+            DS.Print(DS.T(
+                "Plan A enviado a " .. b.client .. " para invitarte a su capa.",
+                "Plan A sent to " .. b.client .. " to invite you to their layer."
+            ))
+            return true
+        end
+    end
+    return false
+end
+
+function DS.Bounties.FindGuildmateOnLayer(layerID)
+    if not layerID or layerID <= 0 or not DS.db then return nil end
+    for name, rec in pairs(DS.db.members) do
+        if name ~= DS.player.name and rec.online and rec.layerID == layerID then
+            return name
+        end
+    end
+    return nil
+end
+
+function DS.Bounties.RequestPlanBLayer(bountyId)
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b.id == bountyId then
+            local targetLayer = b.layerID or 0
+            local helper = DS.Bounties.FindGuildmateOnLayer(targetLayer)
+            DS.Comm.SendGuild("LAY_GLD", { b.id, DS.player.name, tostring(targetLayer), helper or "" }, 10)
+            if helper then
+                DS.Print(DS.T(
+                    "Plan B: salto a Capa #" .. targetLayer .. " solicitado a " .. helper .. ".",
+                    "Plan B: jump to Layer #" .. targetLayer .. " requested from " .. helper .. "."
+                ))
+            else
+                DS.Print(DS.T(
+                    "Plan B difundido a la hermandad buscando Capa #" .. targetLayer .. ".",
+                    "Plan B broadcast to guild searching for Layer #" .. targetLayer .. "."
+                ))
+            end
+            return true, helper
+        end
+    end
+    return false
+end
+
+function DS.Bounties.OnTargetSpotted(targetName, classFile, level)
+    local b = DS.Bounties.FindActiveTarget(targetName)
+    if not b then return end
+    local now = DS.Now()
+    if (now - (b.spottedAt or 0)) < 20 then return end
+    local mapID, x, y = DS.Data.GetCurrentPlayerLocation()
+    b.spottedAt = now
+    b.mapID = mapID
+    b.x = x
+    b.y = y
+    if DS.player.layerID then b.layerID = DS.player.layerID end
+    DS.Comm.SendGuild("BNT_SPT", { b.id, tostring(mapID), tostring(x), tostring(y), tostring(b.layerID or 0), DS.player.name }, 15)
+    DS.FireCallback("BOUNTIES_UPDATED")
+end
+
+-- ============================================================================
+-- Automatic Execution Certificate (Zero Extra Clicks, Indulgencio Diezmos Invoice)
+-- ============================================================================
+
+function DS.Bounties.CompleteTarget(bountyId, killerName, isDuo, mapID, x, y)
+    local entry = nil
+    for i = 1, #DS.db.bounties do
+        if DS.db.bounties[i].id == bountyId then entry = DS.db.bounties[i]; break end
+    end
+    if not entry or entry.status ~= "ACTIVE" then return nil end
+
+    entry.status = "EXECUTED"
+    entry.executedAt = DS.Now()
+    entry.executedBy = killerName or DS.player.name
+    entry.executedDuo = isDuo and true or false
+    entry.mapID = mapID or entry.mapID
+    entry.x = x or entry.x
+    entry.y = y or entry.y
+
+    local hunterGold, treasuryGold, pct = DS.Bounties.GetSplit(entry.gold or 0, DS.player.rankLvl)
+    local treasurer = (DS.db.config and DS.db.config.treasurer) or "Indulgencio Diezmos"
+
+    if entry.kind == "BOUNTY" and (entry.gold or 0) > 0 then
+        local rec = DS.EnsureMemberRecord(entry.executedBy)
+        if rec then
+            rec.goldRaised = (rec.goldRaised or 0) + entry.gold
+        end
+    end
+
+    -- Reaper service trial credit
+    if DS.Trials and DS.Trials.OnContractCompleted then
+        DS.Trials.OnContractCompleted()
+    end
+
+    local cert = {
+        id = entry.id,
+        kind = entry.kind,
+        target = entry.target,
+        killer = entry.executedBy,
+        client = entry.client,
+        gold = entry.gold or 0,
+        hunterGold = hunterGold,
+        treasuryGold = treasuryGold,
+        hunterPct = pct,
+        duoSplit = entry.executedDuo,
+        treasurer = treasurer,
+        mapID = entry.mapID,
+        x = entry.x,
+        y = entry.y,
+        ts = entry.executedAt,
+    }
+
+    -- Automatically notify guild/Command + external client via addon channel
+    DS.Comm.SendGuild("BNT_EXE", {
+        entry.id, entry.executedBy, tostring(entry.gold or 0), tostring(treasuryGold),
+        entry.client or "", treasurer, tostring(entry.mapID or 0), tostring(entry.x or 0), tostring(entry.y or 0),
+    })
+    if entry.kind == "BOUNTY" and entry.client and entry.client ~= "" and entry.client ~= DS.player.name then
+        DS.Comm.SendWhisper(entry.client, "CERT_CL", {
+            entry.id, entry.target, entry.executedBy, tostring(entry.gold or 0), treasurer, tostring(entry.mapID or 0),
+        })
+    end
+
+    DS.FireCallback("EXECUTION_CERTIFICATE", cert)
+    DS.FireCallback("BOUNTIES_UPDATED")
+    return cert
+end
+
+-- ============================================================================
+-- SOS Anti-Panic Combat Beacon
+-- ============================================================================
+
+function DS.Bounties.TriggerSOS()
+    if not DS.IsMember() then return false end
+    local now = DS.Now()
+    local cd = (DS.db.config and DS.db.config.sosCooldownSec) or 300
+    if (now - lastSosAt) < cd then
+        local rem = cd - (now - lastSosAt)
+        DS.Print(DS.T("SOS en enfriamiento (" .. rem .. "s).", "SOS on cooldown (" .. rem .. "s)."))
+        return false
+    end
+    local inCombat = _G.InCombatLockdown and DS.SafeBool(_G.InCombatLockdown(), false) or false
+    if not inCombat and not DS.db.config.debug then
+        DS.Print(DS.T("SOS Anti-Pánico: solo disponible en combate activo.", "Anti-Panic SOS: only available during active combat."))
+        return false
+    end
+    lastSosAt = now
+    local mapID, x, y, zoneText = DS.Data.GetCurrentPlayerLocation()
+    DS.Comm.SendGuild("SOS", {
+        DS.player.name, tostring(DS.player.rankLvl), tostring(mapID), tostring(x), tostring(y),
+        tostring(DS.player.layerID or 0), zoneText,
+    })
+    DS.Print(DS.T("¡BALIZA SOS ENVIADA AL SINDICATO!", "SOS BEACON SENT TO THE SYNDICATE!"))
+    return true
+end
+
+function DS.Bounties.MuteSOS(minutes)
+    if not DS.IsCommand() then return end
+    sosMutedUntil = DS.Now() + (minutes or 15) * 60
+end
+
+-- ============================================================================
+-- Network Handlers
+-- ============================================================================
+
+DS.Comm.Register("BNT_ADD", function(fields, sender)
+    if not DS.db or sender == DS.player.name then return end
+    local id = fields[1]
+    for i = 1, #DS.db.bounties do
+        if DS.db.bounties[i].id == id then return end
+    end
+    table.insert(DS.db.bounties, 1, {
+        id = id,
+        kind = fields[2] or "BOUNTY",
+        service = fields[3] or "KILL",
+        status = "ACTIVE",
+        target = fields[4] or "",
+        targetClass = fields[5] or "WARRIOR",
+        targetLevel = tonumber(fields[6]) or 60,
+        gold = tonumber(fields[7]) or 0,
+        client = fields[8] or sender,
+        postedBy = fields[9] or sender,
+        mapID = tonumber(fields[10]) or 0,
+        x = tonumber(fields[11]) or 0,
+        y = tonumber(fields[12]) or 0,
+        layerID = tonumber(fields[13]) or 0,
+        notes = fields[14] or "",
+        createdAt = DS.Now(),
+        spottedAt = DS.Now(),
+        expiresAt = DS.Now() + 48 * 3600,
+        hunters = {},
+    })
+    DS.FireCallback("BOUNTIES_UPDATED")
+end)
+
+DS.Comm.Register("BNT_CLM", function(fields, sender)
+    if not DS.db then return end
+    local id, hunter, rLvl = fields[1], fields[2] or sender, tonumber(fields[3]) or 5
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b.id == id then
+            b.hunters = b.hunters or {}
+            for j = 1, #b.hunters do
+                if b.hunters[j].name == hunter then return end
+            end
+            if #b.hunters < 2 then
+                table.insert(b.hunters, { name = hunter, rankLvl = rLvl, claimedAt = DS.Now() })
+                DS.FireCallback("BOUNTIES_UPDATED")
+            end
+            return
+        end
+    end
+end)
+
+DS.Comm.Register("BNT_SPT", function(fields, sender)
+    if not DS.db then return end
+    local id = fields[1]
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b.id == id then
+            b.mapID = tonumber(fields[2]) or b.mapID
+            b.x = tonumber(fields[3]) or b.x
+            b.y = tonumber(fields[4]) or b.y
+            b.layerID = tonumber(fields[5]) or b.layerID
+            b.spottedAt = DS.Now()
+            DS.FireCallback("BOUNTIES_UPDATED")
+            return
+        end
+    end
+end)
+
+DS.Comm.Register("BNT_EXE", function(fields, sender)
+    if not DS.db or sender == DS.player.name then return end
+    local id, killer, gold = fields[1], fields[2] or sender, tonumber(fields[3]) or 0
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b.id == id then
+            b.status = "EXECUTED"
+            b.executedBy = killer
+            b.executedAt = DS.Now()
+            break
+        end
+    end
+    local rec = DS.EnsureMemberRecord(killer)
+    if rec and gold > 0 then
+        rec.goldRaised = (rec.goldRaised or 0) + gold
+    end
+    DS.FireCallback("BOUNTIES_UPDATED")
+end)
+
+-- External Client receives Plan A layer invite prompt or Execution Certificate
+DS.Comm.Register("LAY_REQ", function(fields, sender)
+    DS.FireCallback("LAYER_INVITE_PROMPT", {
+        bountyId = fields[1],
+        hunter = fields[2] or sender,
+        target = fields[3] or "",
+        plan = "A",
+    })
+end)
+
+DS.Comm.Register("LAY_GLD", function(fields, sender)
+    local reqHunter = fields[2] or sender
+    local layerID = tonumber(fields[3]) or 0
+    local preferred = fields[4] or ""
+    if reqHunter == DS.player.name then return end
+    if (preferred ~= "" and preferred == DS.player.name) or (layerID > 0 and DS.player.layerID == layerID) then
+        DS.FireCallback("LAYER_INVITE_PROMPT", {
+            bountyId = fields[1],
+            hunter = reqHunter,
+            layerID = layerID,
+            plan = "B",
+        })
+    end
+end)
+
+DS.Comm.Register("CERT_CL", function(fields, sender)
+    DS.FireCallback("EXECUTION_CERTIFICATE", {
+        id = fields[1],
+        kind = "BOUNTY",
+        target = fields[2] or "",
+        killer = fields[3] or sender,
+        gold = tonumber(fields[4]) or 0,
+        treasurer = fields[5] or "Indulgencio Diezmos",
+        mapID = tonumber(fields[6]) or 0,
+        isClientView = true,
+        ts = DS.Now(),
+    })
+end)
+
+DS.Comm.Register("CL_STAT", function(fields)
+    if not DS.db then return end
+    local name, status, by, note = fields[1], fields[2], fields[3], fields[4]
+    if name and name ~= "" then
+        local rec = DS.db.clients[name] or { paidCount = 0, totalGold = 0 }
+        rec.status = status
+        rec.flaggedBy = by
+        rec.notes = note
+        rec.flaggedAt = DS.Now()
+        DS.db.clients[name] = rec
+        DS.FireCallback("COMMAND_UPDATED")
+    end
+end)
+
+DS.Comm.Register("SOS", function(fields, sender)
+    if not DS.IsMember() or sender == DS.player.name then return end
+    if DS.Now() < sosMutedUntil then return end
+    local sos = {
+        player = fields[1] or sender,
+        rankLvl = tonumber(fields[2]) or 5,
+        mapID = tonumber(fields[3]) or 0,
+        x = tonumber(fields[4]) or 0,
+        y = tonumber(fields[5]) or 0,
+        layerID = tonumber(fields[6]) or 0,
+        zoneText = fields[7] or "",
+        ts = DS.Now(),
+    }
+    DS.FireCallback("SOS_ALERT", sos)
+end)

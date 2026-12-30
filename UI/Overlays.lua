@@ -1,0 +1,786 @@
+-- DreadSyndicate: 3-Step First-Launch Onboarding, Compact Kill/Streak & Ally Slain Banners,
+-- Officer Broadcasts, Throne Seized Alerts, Execution Certificates, Layer Prompts, Ceremonies & Mini-HUD
+
+local _, DS = ...
+DS.Overlays = {}
+
+local onboardingFrame
+local killBannerFrame
+local broadcastBannerFrame
+local certModalFrame
+local ceremonyModalFrame
+local layerPromptFrame
+local feedbackModalFrame
+local miniHudFrame
+
+local function PlayDreadSound(soundId)
+    if DS.db and DS.db.config and not DS.db.config.playSounds then return end
+    if _G.PlaySound and soundId then
+        pcall(_G.PlaySound, soundId)
+    end
+end
+
+-- ============================================================================
+-- 1. 3-Step First-Launch Onboarding:
+--    Step 1: Welcome + Language (ES / EN)
+--    Step 2: Personalized Rank Recognition (all 8 ranks, BEFORE Blood Oath)
+--    Step 3: Mandatory Blood Oath (read-only mode supported from sidebar seal)
+-- ============================================================================
+
+local function BuildOnboardingFrame()
+    if onboardingFrame then return onboardingFrame end
+    local f = DS.UI.CreatePanel("DreadSyndicateOnboarding", _G.UIParent, 520, 420, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON, 2)
+    f:SetPoint("CENTER")
+    f:SetFrameStrata("DIALOG")
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    f:Hide()
+
+    f.content = _G.CreateFrame("Frame", nil, f)
+    f.content:SetPoint("TOPLEFT", 18, -18)
+    f.content:SetPoint("BOTTOMRIGHT", -18, 18)
+
+    onboardingFrame = f
+    return f
+end
+
+function DS.Overlays.ShowOnboarding(step, readOnlyOath)
+    local f = BuildOnboardingFrame()
+    DS.UI.ClearChildren(f.content)
+    local track = function(w) return DS.UI.TrackChild(f.content, w) end
+    local c = f.content
+
+    -- Top-right quick language switch (available on all 3 steps)
+    local esBtn = track(DS.UI.CreateButton(c, "ES", 34, 20, DS.GetLang() == "ES" and "crimson" or "ghost", function()
+        DS.SetLang("ES")
+        DS.Overlays.ShowOnboarding(step, readOnlyOath)
+    end))
+    esBtn:SetPoint("TOPRIGHT", -38, 0)
+
+    local enBtn = track(DS.UI.CreateButton(c, "EN", 34, 20, DS.GetLang() == "EN" and "crimson" or "ghost", function()
+        DS.SetLang("EN")
+        DS.Overlays.ShowOnboarding(step, readOnlyOath)
+    end))
+    enBtn:SetPoint("TOPRIGHT", 0, 0)
+
+    if step == 1 then
+        -- STEP 1: Welcome + Language Choice
+        local emb = track(DS.UI.CreateEmblem(c, 88, false))
+        emb:SetPoint("TOP", 0, -24)
+
+        local title = track(DS.UI.CreateLabel(c, DS.L("SELECT_LANG_TITLE"), 16, DS.COLORS.GOLD_BRIGHT, "CENTER"))
+        title:SetPoint("TOP", emb, "BOTTOM", 0, -14)
+
+        local motto = track(DS.UI.CreateLabel(c, DS.L("MOTTO"), 12, DS.COLORS.BONE, "CENTER"))
+        motto:SetWidth(440)
+        motto:SetPoint("TOP", title, "BOTTOM", 0, -12)
+
+        local sub = track(DS.UI.CreateLabel(c, DS.L("SELECT_LANG_SUB"), 11, DS.COLORS.STEEL_DIM, "CENTER"))
+        sub:SetWidth(440)
+        sub:SetPoint("TOP", motto, "BOTTOM", 0, -18)
+
+        local btnES = track(DS.UI.CreateButton(c, "Español (ES)", 170, 38, "crimson", function()
+            DS.SetLang("ES")
+            if DS.IsMember() then
+                DS.Overlays.ShowOnboarding(2, false)
+            else
+                DS.char.onboardingDone = true
+                f:Hide()
+                DS.FireCallback("OPEN_MAIN_FRAME")
+            end
+        end))
+        btnES:SetPoint("BOTTOM", -96, 36)
+
+        local btnEN = track(DS.UI.CreateButton(c, "English (EN)", 170, 38, "gold", function()
+            DS.SetLang("EN")
+            if DS.IsMember() then
+                DS.Overlays.ShowOnboarding(2, false)
+            else
+                DS.char.onboardingDone = true
+                f:Hide()
+                DS.FireCallback("OPEN_MAIN_FRAME")
+            end
+        end))
+        btnEN:SetPoint("BOTTOM", 96, 36)
+
+    elseif step == 2 then
+        -- STEP 2: Personalized Rank Recognition (BEFORE Blood Oath)
+        local rInfo = DS.GetRankInfo(DS.player.rankLvl)
+        local recog = DS.RANK_RECOGNITION[DS.player.rankLvl] or DS.RANK_RECOGNITION[7]
+        local lang = DS.GetLang()
+        local titles = DS.Infamy and DS.Infamy.GetPlayerTitles and DS.Infamy.GetPlayerTitles(DS.player.name) or {}
+
+        local emb = track(DS.UI.CreateEmblem(c, 72, false))
+        emb:SetPoint("TOP", 0, -12)
+
+        local hdr = track(DS.UI.CreateLabel(c, DS.L("RECOG_HEADER"), 11, DS.COLORS.STEEL_DIM, "CENTER"))
+        hdr:SetPoint("TOP", emb, "BOTTOM", 0, -8)
+
+        local pName = track(DS.UI.CreateLabel(c,
+            string.format("|c%s%s|r  ·  |c%s%s|r", DS.Data.GetClassHex(DS.player.class), DS.player.name, rInfo.hex, rInfo.name),
+            16, DS.COLORS.BONE, "CENTER"))
+        pName:SetPoint("TOP", hdr, "BOTTOM", 0, -6)
+
+        local ep = track(DS.UI.CreateLabel(c, "« " .. recog.epithet[lang] .. " »", 12, DS.COLORS.GOLD_BRIGHT, "CENTER"))
+        ep:SetPoint("TOP", pName, "BOTTOM", 0, -4)
+
+        local anchor = ep
+        if #titles > 0 then
+            local tLbl = track(DS.UI.CreateLabel(c, table.concat(titles, "  ·  "), 11, DS.COLORS.CRIMSON_BRIGHT, "CENTER"))
+            tLbl:SetPoint("TOP", ep, "BOTTOM", 0, -6)
+            anchor = tLbl
+        end
+
+        local msgCard = track(DS.UI.CreateCard(c, 464, 96, DS.COLORS.CRIMSON))
+        msgCard:SetPoint("TOP", anchor, "BOTTOM", 0, -12)
+        local greet = DS.UI.CreateLabel(msgCard, string.format(recog.greeting[lang], DS.player.name), 11, DS.COLORS.BONE, "CENTER")
+        greet:SetWidth(438)
+        greet:SetPoint("CENTER", 0, 0)
+
+        local perksTitle = track(DS.UI.CreateLabel(c, DS.L("RECOG_PERKS"), 10, DS.COLORS.GOLD, "CENTER"))
+        perksTitle:SetPoint("TOP", msgCard, "BOTTOM", 0, -12)
+
+        local perksTxt = track(DS.UI.CreateLabel(c, recog.perks[lang], 11, DS.COLORS.STEEL_DIM, "CENTER"))
+        perksTxt:SetWidth(450)
+        perksTxt:SetPoint("TOP", perksTitle, "BOTTOM", 0, -6)
+
+        local nextBtn = track(DS.UI.CreateButton(c, DS.L("RECOG_NEXT"), 250, 34, "crimson", function()
+            DS.Overlays.ShowOnboarding(3, false)
+        end))
+        nextBtn:SetPoint("BOTTOM", 0, 12)
+
+    elseif step == 3 then
+        -- STEP 3: Mandatory Blood Oath (or Read-Only Sealed Review)
+        local emb = track(DS.UI.CreateEmblem(c, 44, false))
+        emb:SetPoint("TOPLEFT", 4, -4)
+
+        local title = track(DS.UI.CreateLabel(c, DS.L("OATH_TITLE"), 13, DS.COLORS.CRIMSON_BRIGHT, "LEFT"))
+        title:SetPoint("LEFT", emb, "RIGHT", 10, 6)
+
+        local intro = track(DS.UI.CreateLabel(c, DS.L("OATH_INTRO"), 10, DS.COLORS.STEEL_DIM, "LEFT"))
+        intro:SetWidth(360)
+        intro:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
+
+        local rulesCard = track(DS.UI.CreateCard(c, 476, 195, DS.COLORS.CRIMSON_DARK))
+        rulesCard:SetPoint("TOP", 0, -64)
+
+        local rules = DS.LOCALES.OATH_RULES[DS.GetLang()] or DS.LOCALES.OATH_RULES.EN
+        local yOff = -12
+        for i = 1, #rules do
+            local rTxt = DS.UI.CreateLabel(rulesCard, rules[i], 11, DS.COLORS.BONE, "LEFT")
+            rTxt:SetWidth(450)
+            rTxt:SetPoint("TOPLEFT", 12, yOff)
+            yOff = yOff - 34
+        end
+
+        local warn = track(DS.UI.CreateLabel(c, DS.L("OATH_WARN"), 11, DS.COLORS.CRIMSON_BRIGHT, "CENTER"))
+        warn:SetPoint("TOP", rulesCard, "BOTTOM", 0, -10)
+
+        if readOnlyOath and DS.char.oathSigned then
+            local dateStr = _G.date and _G.date("%Y-%m-%d %H:%M", DS.char.oathSignedAt) or "Signed"
+            local sealed = track(DS.UI.CreateLabel(c, DS.L("OATH_SIGNED_ON", dateStr, DS.char.oathVersion or DS.OATH_VERSION), 11, DS.COLORS.GOLD, "CENTER"))
+            sealed:SetPoint("BOTTOM", 0, 44)
+            local closeBtn = track(DS.UI.CreateButton(c, DS.L("CLOSE"), 140, 30, "ghost", function() f:Hide() end))
+            closeBtn:SetPoint("BOTTOM", 0, 6)
+        else
+            local signBtn
+            local chk = track(DS.UI.CreateCheckButton(c, DS.L("OATH_CHECK"), function(checked)
+                if signBtn then
+                    if checked then signBtn:Enable() else signBtn:Disable() end
+                end
+            end))
+            chk:SetWidth(460)
+            chk:SetPoint("BOTTOMLEFT", 8, 44)
+
+            signBtn = track(DS.UI.CreateButton(c, DS.L("OATH_SIGN"), 220, 32, "crimson", function()
+                if not chk.checked then return end
+                DS.char.oathSigned = true
+                DS.char.oathSignedAt = DS.Now()
+                DS.char.oathVersion = DS.OATH_VERSION
+                DS.char.onboardingDone = true
+                PlayDreadSound(888)
+                f:Hide()
+                DS.FireCallback("OATH_SIGNED")
+                DS.FireCallback("OPEN_MAIN_FRAME")
+            end))
+            signBtn:SetPoint("BOTTOM", 0, 4)
+            signBtn:Disable()
+        end
+    end
+
+    f:Show()
+end
+
+-- ============================================================================
+-- 2. Compact LoL-Style Open-World Kill / Streak & Desaturated Ally Slain Banner
+--    Clickable to open World Map (M) with 60s pin (anti-taint safe)!
+-- ============================================================================
+
+local function BuildKillBanner()
+    if killBannerFrame then return killBannerFrame end
+    local f = _G.CreateFrame("Button", "DreadSyndicateKillBanner", _G.UIParent, "BackdropTemplate")
+    f:SetSize(380, 74)
+    f:SetPoint("TOP", _G.UIParent, "TOP", 0, -140)
+    f:SetFrameStrata("HIGH")
+    f:Hide()
+
+    -- Bleeding edge bars (grow in width & opacity from streak 1 -> 5)
+    f.edgeTop = f:CreateTexture(nil, "OVERLAY")
+    f.edgeTop:SetTexture(DS.MEDIA.FLAT)
+    f.edgeTop:SetPoint("TOPLEFT", 0, 0)
+    f.edgeTop:SetPoint("TOPRIGHT", 0, 0)
+    f.edgeTop:SetHeight(2)
+
+    f.edgeBot = f:CreateTexture(nil, "OVERLAY")
+    f.edgeBot:SetTexture(DS.MEDIA.FLAT)
+    f.edgeBot:SetPoint("BOTTOMLEFT", 0, 0)
+    f.edgeBot:SetPoint("BOTTOMRIGHT", 0, 0)
+    f.edgeBot:SetHeight(2)
+
+    f.edgeLeft = f:CreateTexture(nil, "OVERLAY")
+    f.edgeLeft:SetTexture(DS.MEDIA.FLAT)
+    f.edgeLeft:SetPoint("TOPLEFT", 0, 0)
+    f.edgeLeft:SetPoint("BOTTOMLEFT", 0, 0)
+    f.edgeLeft:SetWidth(3)
+
+    f.edgeRight = f:CreateTexture(nil, "OVERLAY")
+    f.edgeRight:SetTexture(DS.MEDIA.FLAT)
+    f.edgeRight:SetPoint("TOPRIGHT", 0, 0)
+    f.edgeRight:SetPoint("BOTTOMRIGHT", 0, 0)
+    f.edgeRight:SetWidth(3)
+
+    f.emblem = DS.UI.CreateEmblem(f, 40, false)
+    f.emblem:SetPoint("LEFT", 12, 0)
+
+    f.line1 = DS.UI.CreateLabel(f, "", 13, DS.COLORS.CRIMSON_BRIGHT, "LEFT")
+    f.line1:SetPoint("TOPLEFT", f.emblem, "TOPRIGHT", 10, 6)
+
+    f.badgeRight = DS.UI.CreateLabel(f, "", 11, DS.COLORS.GOLD_BRIGHT, "RIGHT")
+    f.badgeRight:SetPoint("TOPRIGHT", -12, -10)
+
+    f.line2 = DS.UI.CreateLabel(f, "", 11, DS.COLORS.BONE, "LEFT")
+    f.line2:SetPoint("TOPLEFT", f.line1, "BOTTOMLEFT", 0, -4)
+
+    f.line3 = DS.UI.CreateLabel(f, "", 10, DS.COLORS.GOLD, "LEFT")
+    f.line3:SetPoint("TOPLEFT", f.line2, "BOTTOMLEFT", 0, -4)
+
+    f:SetScript("OnClick", function(self)
+        if self._mapID and self._mapID > 0 and DS.Map and DS.Map.FocusLocation then
+            DS.Map.FocusLocation(self._mapID, self._x, self._y, self._pinLabel, self._isFall)
+        end
+        self:Hide()
+    end)
+
+    killBannerFrame = f
+    return f
+end
+
+function DS.Overlays.ShowKillBanner(entry, isFall)
+    if DS.db and DS.db.config and not DS.db.config.showKillBanners then return end
+    local f = BuildKillBanner()
+    f._mapID = entry.mapID or 0
+    f._x = entry.x or 50
+    f._y = entry.y or 50
+    f._isFall = isFall and true or false
+
+    local zoneName = DS.Data.GetZoneName(entry.mapID, entry.zoneText)
+    local coords = (entry.x and entry.x > 0) and string.format(" (%.1f, %.1f)", entry.x, entry.y) or ""
+
+    if isFall then
+        -- Desaturated cold ash/gray Ally Slain aesthetic
+        DS.UI.ApplyBackdrop(f, DS.COLORS.ASH_DARK, DS.COLORS.ASH, 1)
+        f.emblem:SetTexture(DS.MEDIA.EMBLEM_GRAY)
+        f.edgeTop:SetVertexColor(0.45, 0.46, 0.49, 0.8)
+        f.edgeBot:SetVertexColor(0.45, 0.46, 0.49, 0.8)
+        f.edgeLeft:SetVertexColor(0.45, 0.46, 0.49, 0.8)
+        f.edgeRight:SetVertexColor(0.45, 0.46, 0.49, 0.8)
+        f.edgeLeft:SetWidth(3)
+        f.edgeRight:SetWidth(3)
+
+        local rInfo = DS.GetRankInfo(entry.victimRank or 5)
+        f.line1:SetTextColor(0.72, 0.73, 0.76, 1)
+        f.line1:SetText(DS.L("ALLY_SLAIN"))
+        f.badgeRight:SetTextColor(0.62, 0.63, 0.66, 1)
+        f.badgeRight:SetText(DS.L("VENDETTA_48H"))
+        f.line2:SetText(string.format("%s %s  <-  %s", rInfo.tag, entry.victim, entry.killer))
+        f.line3:SetTextColor(0.60, 0.61, 0.64, 1)
+        f.line3:SetText(zoneName .. coords .. "  ·  " .. DS.L("CLICK_MAP_HINT"))
+        f._pinLabel = DS.L("ALLY_SLAIN") .. ": " .. entry.victim
+    else
+        -- Escalating crimson bleeding borders (1 -> 5+ kills)
+        local streak = math.max(1, math.min(5, entry.streak or 1))
+        local titleKey = "KILL_" .. tostring(streak)
+        local slashes = string.rep("/", streak)
+        local edgeW = 2 + streak * 2
+        local alpha = 0.45 + streak * 0.11
+
+        DS.UI.ApplyBackdrop(f, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON_BRIGHT, streak >= 3 and 2 or 1)
+        f.emblem:SetTexture(DS.MEDIA.EMBLEM)
+        f.edgeTop:SetVertexColor(0.84, 0.11, 0.16, alpha)
+        f.edgeBot:SetVertexColor(0.84, 0.11, 0.16, alpha)
+        f.edgeLeft:SetVertexColor(0.84, 0.11, 0.16, alpha)
+        f.edgeRight:SetVertexColor(0.84, 0.11, 0.16, alpha)
+        f.edgeTop:SetHeight(streak >= 3 and 3 or 2)
+        f.edgeBot:SetHeight(streak >= 4 and 4 or 2)
+        f.edgeLeft:SetWidth(edgeW)
+        f.edgeRight:SetWidth(edgeW)
+
+        local rInfo = DS.GetRankInfo(entry.killerRank or 5)
+        f.line1:SetTextColor(0.95, 0.22, 0.26, 1)
+        f.line1:SetText(DS.L(titleKey) .. "  |cFFC49B3E" .. slashes .. "|r")
+        f.badgeRight:SetTextColor(0.94, 0.78, 0.35, 1)
+        f.badgeRight:SetText(entry.pts > 0 and ("+" .. entry.pts .. " pts") or DS.L("TYPE_" .. (entry.killType or "SOLO")))
+        f.line2:SetText(string.format("|c%s%s|r %s  ->  |c%s%s|r",
+            rInfo.hex, rInfo.tag, entry.killer, DS.Data.GetClassHex(entry.victimClass), entry.victim))
+        f.line3:SetTextColor(0.77, 0.61, 0.24, 1)
+        f.line3:SetText(zoneName .. coords .. "  ·  " .. DS.L("CLICK_MAP_HINT"))
+        f._pinLabel = entry.killer .. " -> " .. entry.victim
+    end
+
+    f:Show()
+    f._hideToken = (f._hideToken or 0) + 1
+    local myToken = f._hideToken
+    if _G.C_Timer and _G.C_Timer.After then
+        _G.C_Timer.After(6.5, function()
+            if f._hideToken == myToken then f:Hide() end
+        end)
+    end
+end
+
+-- ============================================================================
+-- 3. Officer Visual Broadcast / Throne Seized / New Event / SOS Banner
+-- ============================================================================
+
+local function BuildBroadcastBanner()
+    if broadcastBannerFrame then return broadcastBannerFrame end
+    local f = DS.UI.CreatePanel("DreadSyndicateBroadcastBanner", _G.UIParent, 460, 108, DS.COLORS.OBSIDIAN, DS.COLORS.GOLD, 2)
+    f:SetPoint("TOP", _G.UIParent, "TOP", 0, -230)
+    f:SetFrameStrata("DIALOG")
+    f:Hide()
+
+    f.emblem = DS.UI.CreateEmblem(f, 52, false)
+    f.emblem:SetPoint("LEFT", 14, 0)
+
+    f.cat = DS.UI.CreateLabel(f, "", 10, DS.COLORS.GOLD_BRIGHT, "LEFT")
+    f.cat:SetPoint("TOPLEFT", f.emblem, "TOPRIGHT", 12, 14)
+
+    f.title = DS.UI.CreateLabel(f, "", 14, DS.COLORS.BONE, "LEFT")
+    f.title:SetPoint("TOPLEFT", f.cat, "BOTTOMLEFT", 0, -4)
+
+    f.body = DS.UI.CreateLabel(f, "", 11, DS.COLORS.STEEL_DIM, "LEFT")
+    f.body:SetWidth(330)
+    f.body:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -4)
+
+    f.close = DS.UI.CreateButton(f, "X", 22, 22, "ghost", function() f:Hide() end)
+    f.close:SetPoint("TOPRIGHT", -6, -6)
+
+    f.actionBtn = DS.UI.CreateButton(f, "", 120, 22, "crimson", nil)
+    f.actionBtn:SetPoint("BOTTOMRIGHT", -10, 8)
+    f.actionBtn:Hide()
+
+    broadcastBannerFrame = f
+    return f
+end
+
+function DS.Overlays.ShowBanner(catText, titleText, bodyText, borderColor, actionLabel, onAction)
+    local f = BuildBroadcastBanner()
+    DS.UI.ApplyBackdrop(f, DS.COLORS.OBSIDIAN, borderColor or DS.COLORS.GOLD, 2)
+    f.cat:SetText(catText or "")
+    f.title:SetText(titleText or "")
+    f.body:SetText(bodyText or "")
+    if actionLabel and onAction then
+        f.actionBtn:SetLabel(actionLabel)
+        f.actionBtn:SetScript("OnClick", function()
+            onAction()
+            f:Hide()
+        end)
+        f.actionBtn:Show()
+    else
+        f.actionBtn:Hide()
+    end
+    f:Show()
+    f._tok = (f._tok or 0) + 1
+    local tok = f._tok
+    if _G.C_Timer and _G.C_Timer.After then
+        _G.C_Timer.After(9.0, function()
+            if f._tok == tok then f:Hide() end
+        end)
+    end
+end
+
+-- ============================================================================
+-- 4. Automatic Execution Certificate Modal (Indulgencio Diezmos Settlement)
+-- ============================================================================
+
+function DS.Overlays.ShowExecutionCertificate(cert)
+    if not certModalFrame then
+        local f = DS.UI.CreatePanel("DreadSyndicateCertModal", _G.UIParent, 460, 290, DS.COLORS.OBSIDIAN, DS.COLORS.GOLD, 2)
+        f:SetPoint("CENTER")
+        f:SetFrameStrata("DIALOG")
+        f:SetMovable(true)
+        f:EnableMouse(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", f.StartMoving)
+        f:SetScript("OnDragStop", f.StopMovingOrSizing)
+        f.content = _G.CreateFrame("Frame", nil, f)
+        f.content:SetPoint("TOPLEFT", 16, -16)
+        f.content:SetPoint("BOTTOMRIGHT", -16, 16)
+        certModalFrame = f
+    end
+
+    local f = certModalFrame
+    DS.UI.ClearChildren(f.content)
+    local track = function(w) return DS.UI.TrackChild(f.content, w) end
+    local c = f.content
+
+    local emb = track(DS.UI.CreateEmblem(c, 54, false))
+    emb:SetPoint("TOP", 0, -4)
+
+    local hdr = track(DS.UI.CreateLabel(c, DS.L("CERT_TITLE"), 13, DS.COLORS.GOLD_BRIGHT, "CENTER"))
+    hdr:SetPoint("TOP", emb, "BOTTOM", 0, -8)
+
+    local info = track(DS.UI.CreateLabel(c,
+        string.format("%s: |cFFE03540%s|r   ·   %s: |cFFD8D2C5%s|r",
+            DS.T("Objetivo", "Target"), cert.target or "", DS.T("Ejecutor", "Slayer"), cert.killer or ""),
+        12, DS.COLORS.BONE, "CENTER"))
+    info:SetPoint("TOP", hdr, "BOTTOM", 0, -10)
+
+    local goldLine = ""
+    if (cert.gold or 0) > 0 then
+        if cert.isClientView then
+            goldLine = string.format("%s: |cFFC49B3E%dg|r", DS.T("Importe acordado", "Agreed bounty"), cert.gold)
+        else
+            goldLine = string.format("%s: %dg  (%s %d%%: %dg · %s: %dg)",
+                DS.T("Contrato", "Bounty"), cert.gold,
+                DS.T("Cazador", "Hunter"), cert.hunterPct or 40, cert.hunterGold or 0,
+                DS.T("Tesorería", "Treasury"), cert.treasuryGold or 0)
+        end
+    else
+        goldLine = DS.T("VENDETTA EJECUTADA (+25 pts)", "VENDETTA EXECUTED (+25 pts)")
+    end
+    local gLbl = track(DS.UI.CreateLabel(c, goldLine, 11, DS.COLORS.GOLD_BRIGHT, "CENTER"))
+    gLbl:SetPoint("TOP", info, "BOTTOM", 0, -10)
+
+    local pay = track(DS.UI.CreateLabel(c, DS.L("CERT_PAY_INFO", cert.treasurer or "Indulgencio Diezmos"), 11, DS.COLORS.BONE, "CENTER"))
+    pay:SetWidth(410)
+    pay:SetPoint("TOP", gLbl, "BOTTOM", 0, -12)
+
+    local auto = track(DS.UI.CreateLabel(c, DS.L("CERT_AUTO_SENT"), 10, DS.COLORS.GREEN, "CENTER"))
+    auto:SetWidth(410)
+    auto:SetPoint("TOP", pay, "BOTTOM", 0, -10)
+
+    local closeBtn = track(DS.UI.CreateButton(c, DS.L("CLOSE"), 140, 28, "crimson", function() f:Hide() end))
+    closeBtn:SetPoint("BOTTOM", 0, 4)
+
+    f:Show()
+end
+
+-- ============================================================================
+-- 5. Dual Graduation / Ascension Ceremony (Slayer Classic & Reaper Elite)
+-- ============================================================================
+
+function DS.Overlays.ShowCeremony(data)
+    if not ceremonyModalFrame then
+        local f = DS.UI.CreatePanel("DreadSyndicateCeremonyModal", _G.UIParent, 480, 320, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON, 2)
+        f:SetPoint("CENTER")
+        f:SetFrameStrata("DIALOG")
+        f.content = _G.CreateFrame("Frame", nil, f)
+        f.content:SetPoint("TOPLEFT", 18, -18)
+        f.content:SetPoint("BOTTOMRIGHT", -18, 18)
+        ceremonyModalFrame = f
+    end
+
+    local f = ceremonyModalFrame
+    local isReaper = (data.rank == "Reaper")
+    DS.UI.ApplyBackdrop(f, DS.COLORS.OBSIDIAN, isReaper and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BRIGHT, isReaper and 3 or 2)
+    DS.UI.ClearChildren(f.content)
+    local track = function(w) return DS.UI.TrackChild(f.content, w) end
+    local c = f.content
+
+    local emb = track(DS.UI.CreateEmblem(c, isReaper and 104 or 92, false))
+    emb:SetPoint("TOP", 0, -8)
+
+    local head = track(DS.UI.CreateLabel(c, isReaper and DS.L("REAPER_CEREMONY_HEAD") or DS.L("SLAYER_CEREMONY_HEAD"),
+        isReaper and 15 or 14, isReaper and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BRIGHT, "CENTER"))
+    head:SetPoint("TOP", emb, "BOTTOM", 0, -10)
+
+    local body = track(DS.UI.CreateLabel(c, isReaper and DS.L("REAPER_CEREMONY_BODY") or DS.L("SLAYER_CEREMONY_BODY"),
+        11, DS.COLORS.BONE, "CENTER"))
+    body:SetWidth(420)
+    body:SetPoint("TOP", head, "BOTTOM", 0, -10)
+
+    local rankLbl = track(DS.UI.CreateLabel(c, isReaper and DS.L("REAPER_NEW_RANK") or DS.L("SLAYER_NEW_RANK"),
+        14, DS.COLORS.GOLD_BRIGHT, "CENTER"))
+    rankLbl:SetPoint("TOP", body, "BOTTOM", 0, -12)
+
+    local okBtn = track(DS.UI.CreateButton(c, DS.L("CONTINUE"), 160, 30, isReaper and "gold" or "crimson", function()
+        f:Hide()
+    end))
+    okBtn:SetPoint("BOTTOM", 0, 6)
+
+    PlayDreadSound(isReaper and 8959 or 888)
+    f:Show()
+end
+
+-- ============================================================================
+-- 6. 1-Click Layer Hop Invite Prompt (Plan A Client / Plan B Guildmate — ToS-safe)
+-- ============================================================================
+
+function DS.Overlays.ShowLayerInvitePrompt(info)
+    if not layerPromptFrame then
+        local f = DS.UI.CreatePanel("DreadSyndicateLayerPrompt", _G.UIParent, 360, 126, DS.COLORS.OBSIDIAN, DS.COLORS.GOLD, 2)
+        f:SetPoint("CENTER", 0, 120)
+        f:SetFrameStrata("DIALOG")
+        f.content = _G.CreateFrame("Frame", nil, f)
+        f.content:SetPoint("TOPLEFT", 14, -14)
+        f.content:SetPoint("BOTTOMRIGHT", -14, 14)
+        layerPromptFrame = f
+    end
+
+    local f = layerPromptFrame
+    DS.UI.ClearChildren(f.content)
+    local track = function(w) return DS.UI.TrackChild(f.content, w) end
+    local c = f.content
+
+    local title = track(DS.UI.CreateLabel(c,
+        info.plan == "A"
+            and DS.T("PLAN A · SALTO DE CAPA DEL CONTRATO", "PLAN A · CONTRACT LAYER HOP")
+            or  DS.T("PLAN B · RED DE CAPAS DEL SINDICATO", "PLAN B · SYNDICATE LAYER NET"),
+        12, DS.COLORS.GOLD_BRIGHT, "CENTER"))
+    title:SetPoint("TOP", 0, -2)
+
+    local msg = track(DS.UI.CreateLabel(c,
+        DS.T(
+            "Invita a " .. info.hunter .. " durante 5–10s para traerle a tu capa.",
+            "Invite " .. info.hunter .. " for 5–10s to pull them onto your layer."
+        ),
+        11, DS.COLORS.BONE, "CENTER"))
+    msg:SetWidth(320)
+    msg:SetPoint("TOP", title, "BOTTOM", 0, -8)
+
+    local invBtn = track(DS.UI.CreateButton(c,
+        DS.T("Invitar a " .. info.hunter, "Invite " .. info.hunter), 180, 28, "crimson", function()
+            if DS.Ops and DS.Ops.InvitePlayer then DS.Ops.InvitePlayer(info.hunter) end
+            f:Hide()
+        end))
+    invBtn:SetPoint("BOTTOMLEFT", 12, 4)
+
+    local closeBtn = track(DS.UI.CreateButton(c, DS.L("CLOSE"), 100, 28, "ghost", function() f:Hide() end))
+    closeBtn:SetPoint("BOTTOMRIGHT", -12, 4)
+
+    f:Show()
+end
+
+-- ============================================================================
+-- 7. Bug / Idea Feedback Modal (Sends Silently to Discarded GM Vault)
+-- ============================================================================
+
+function DS.Overlays.ShowFeedbackModal()
+    if not feedbackModalFrame then
+        local f = DS.UI.CreatePanel("DreadSyndicateFeedbackModal", _G.UIParent, 420, 240, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON, 2)
+        f:SetPoint("CENTER")
+        f:SetFrameStrata("DIALOG")
+        f:SetMovable(true)
+        f:EnableMouse(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", f.StartMoving)
+        f:SetScript("OnDragStop", f.StopMovingOrSizing)
+        f.content = _G.CreateFrame("Frame", nil, f)
+        f.content:SetPoint("TOPLEFT", 16, -16)
+        f.content:SetPoint("BOTTOMRIGHT", -16, 16)
+        feedbackModalFrame = f
+    end
+
+    local f = feedbackModalFrame
+    DS.UI.ClearChildren(f.content)
+    local track = function(w) return DS.UI.TrackChild(f.content, w) end
+    local c = f.content
+    local selCat = "BUG"
+
+    local title = track(DS.UI.CreateLabel(c, DS.L("REPORT_BTN"), 14, DS.COLORS.GOLD_BRIGHT, "LEFT"))
+    title:SetPoint("TOPLEFT", 0, 0)
+
+    local bugBtn, ideaBtn
+    bugBtn = track(DS.UI.CreateButton(c, DS.T("Error / Bug", "Bug Report"), 120, 24, "crimson", function()
+        selCat = "BUG"
+        DS.UI.ApplyBackdrop(bugBtn, DS.COLORS.CRIMSON, DS.COLORS.GOLD, 1)
+        DS.UI.ApplyBackdrop(ideaBtn, DS.COLORS.OBSIDIAN_LITE, DS.COLORS.BORDER, 1)
+    end))
+    bugBtn:SetPoint("TOPLEFT", 0, -28)
+
+    ideaBtn = track(DS.UI.CreateButton(c, DS.T("Sugerencia / Idea", "Feature Idea"), 130, 24, "ghost", function()
+        selCat = "IDEA"
+        DS.UI.ApplyBackdrop(ideaBtn, DS.COLORS.CRIMSON, DS.COLORS.GOLD, 1)
+        DS.UI.ApplyBackdrop(bugBtn, DS.COLORS.OBSIDIAN_LITE, DS.COLORS.BORDER, 1)
+    end))
+    ideaBtn:SetPoint("LEFT", bugBtn, "RIGHT", 8, 0)
+
+    local input = track(DS.UI.CreateInput(c, 384, 72, DS.T("Describe el fallo o tu idea para el addon...", "Describe the bug or your idea...")))
+    input:SetPoint("TOPLEFT", 0, -64)
+
+    local note = track(DS.UI.CreateLabel(c,
+        DS.T("Se envía directo al Buzón GM privado de Discarded (sin susurros en chat).", "Sent straight to Discarded's private GM Vault (zero chat whispers)."),
+        10, DS.COLORS.STEEL_DIM, "LEFT"))
+    note:SetPoint("TOPLEFT", input, "BOTTOMLEFT", 0, -8)
+
+    local sendBtn = track(DS.UI.CreateButton(c, DS.L("SEND"), 130, 28, "crimson", function()
+        local ok, reason = DS.Command.SubmitFeedback(selCat, input:GetText())
+        if ok then
+            DS.Print(DS.T("Reporte enviado al Buzón GM privado.", "Report delivered to the private GM Vault."))
+            f:Hide()
+        elseif reason == "RATE_LIMIT" then
+            DS.Print(DS.T("Límite diario alcanzado (máx. 3 reportes / 24h).", "Daily limit reached (max 3 reports / 24h)."))
+        end
+    end))
+    sendBtn:SetPoint("BOTTOMLEFT", 0, 4)
+
+    local cancelBtn = track(DS.UI.CreateButton(c, DS.L("CANCEL"), 100, 28, "ghost", function() f:Hide() end))
+    cancelBtn:SetPoint("BOTTOMRIGHT", 0, 4)
+
+    f:Show()
+end
+
+-- ============================================================================
+-- 8. Draggable Compact In-Game Floating Mini-HUD
+-- ============================================================================
+
+local function BuildMiniHUD()
+    if miniHudFrame then return miniHudFrame end
+    local f = DS.UI.CreatePanel("DreadSyndicateMiniHUD", _G.UIParent, 210, 32, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON, 1)
+    f:SetPoint("TOP", _G.UIParent, "TOP", 0, -40)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        if DS.char then
+            local p, _, _, x, y = self:GetPoint()
+            DS.char.hudPos = { point = p or "TOP", x = x or 0, y = y or -40 }
+        end
+    end)
+
+    local openBtn = _G.CreateFrame("Button", nil, f)
+    openBtn:SetSize(24, 24)
+    openBtn:SetPoint("LEFT", 4, 0)
+    local emb = DS.UI.CreateEmblem(openBtn, 22, false)
+    emb:SetPoint("CENTER")
+    openBtn:SetScript("OnClick", function() DS.FireCallback("TOGGLE_MAIN_FRAME") end)
+
+    f.layerLbl = DS.UI.CreateLabel(f, "Layer --", 10, DS.COLORS.GOLD, "LEFT")
+    f.layerLbl:SetPoint("LEFT", openBtn, "RIGHT", 6, 0)
+
+    f.sosBtn = DS.UI.CreateButton(f, "SOS", 54, 22, "crimson", function()
+        if DS.Bounties and DS.Bounties.TriggerSOS then DS.Bounties.TriggerSOS() end
+    end)
+    f.sosBtn:SetPoint("RIGHT", -5, 0)
+
+    miniHudFrame = f
+    return f
+end
+
+function DS.Overlays.RefreshHUD()
+    if not DS.db then return end
+    local f = BuildMiniHUD()
+    if DS.db.config.showHud and DS.IsMember() then
+        f.layerLbl:SetText(DS.player.layerID and ("Layer #" .. DS.player.layerID) or "Dread Syn.")
+        f:Show()
+    else
+        f:Hide()
+    end
+end
+
+-- ============================================================================
+-- Offline Pending Alerts Processor (Graduations, Thrones, Broadcasts, Events)
+-- ============================================================================
+
+function DS.Overlays.FlushPendingAlerts()
+    if not DS.db or not DS.db.pendingAlerts or #DS.db.pendingAlerts == 0 then return end
+    local alert = table.remove(DS.db.pendingAlerts, 1)
+    if not alert then return end
+    if alert.kind == "GRADUATION" then
+        DS.Overlays.ShowBanner(
+            DS.T("ASCENSO EN EL SINDICATO", "SYNDICATE PROMOTION"),
+            alert.name .. " -> " .. alert.rank,
+            DS.T("Ha superado las pruebas y reclama su nuevo rango.", "Completed the trials and claimed their new rank."),
+            alert.rank == "Reaper" and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BRIGHT,
+            DS.L("CONGRATS_BTN"),
+            function() DS.Trials.SendCongratulation(alert.name, alert.rank) end
+        )
+    elseif alert.kind == "THRONE" then
+        local tName = DS.Infamy.GetTitleLabel(alert.titleId)
+        DS.Overlays.ShowBanner(
+            DS.L("THRONE_SEIZED"),
+            alert.newHolder .. " — " .. tName,
+            alert.prevHolder ~= ""
+                and DS.T("Destronó a " .. alert.prevHolder .. " (marca: " .. tostring(alert.value) .. ")", "Dethroned " .. alert.prevHolder .. " (mark: " .. tostring(alert.value) .. ")")
+                or  DS.T("Reclama el trono con marca: " .. tostring(alert.value), "Claims the throne with mark: " .. tostring(alert.value)),
+            DS.COLORS.GOLD_BRIGHT
+        )
+    elseif alert.kind == "BROADCAST" and alert.broadcast then
+        local bc = alert.broadcast
+        local rInfo = DS.GetRankInfo(bc.authorRank or 0)
+        DS.Overlays.ShowBanner(bc.category .. " · " .. bc.author .. " (" .. rInfo.name .. ")", bc.title, bc.body, DS.COLORS.CRIMSON_BRIGHT)
+    elseif alert.kind == "EVENT" and alert.event then
+        local ev = alert.event
+        DS.Overlays.ShowBanner(DS.L("NEW_EVENT_ALERT"), ev.title, ev.whenText .. (ev.prizeGold > 0 and (" · " .. ev.prizeGold .. "g") or ""), DS.COLORS.GOLD_BRIGHT)
+    end
+end
+
+-- ============================================================================
+-- Callback Subscriptions
+-- ============================================================================
+
+DS.RegisterCallback("KILL_BANNER", function(entry) DS.Overlays.ShowKillBanner(entry, false) end)
+DS.RegisterCallback("FALL_BANNER", function(entry) DS.Overlays.ShowKillBanner(entry, true) end)
+DS.RegisterCallback("EXECUTION_CERTIFICATE", function(cert) DS.Overlays.ShowExecutionCertificate(cert) end)
+DS.RegisterCallback("SHOW_GRADUATION", function(data) DS.Overlays.ShowCeremony(data) end)
+DS.RegisterCallback("LAYER_INVITE_PROMPT", function(info) DS.Overlays.ShowLayerInvitePrompt(info) end)
+DS.RegisterCallback("HUD_TOGGLE", function() DS.Overlays.RefreshHUD() end)
+DS.RegisterCallback("LAYER_UPDATED", function() DS.Overlays.RefreshHUD() end)
+DS.RegisterCallback("CORE_LOGIN", function() DS.Overlays.RefreshHUD() end)
+DS.RegisterCallback("OPEN_ONBOARDING", function(force)
+    if force then DS.Overlays.ShowOnboarding(1, false) end
+end)
+
+DS.RegisterCallback("OFFICER_BROADCAST", function(bc)
+    local rInfo = DS.GetRankInfo(bc.authorRank or 0)
+    DS.Overlays.ShowBanner(bc.category .. " · " .. bc.author .. " (" .. rInfo.name .. ")", bc.title, bc.body, DS.COLORS.CRIMSON_BRIGHT)
+end)
+
+DS.RegisterCallback("THRONE_SEIZED", function(alert)
+    local tName = DS.Infamy.GetTitleLabel(alert.titleId)
+    DS.Overlays.ShowBanner(DS.L("THRONE_SEIZED"), alert.newHolder .. " — " .. tName,
+        alert.prevHolder ~= "" and (alert.prevHolder .. " -> " .. alert.newHolder .. " (" .. tostring(alert.value) .. ")") or tostring(alert.value),
+        DS.COLORS.GOLD_BRIGHT)
+end)
+
+DS.RegisterCallback("EVENT_ANNOUNCED", function(ev)
+    DS.Overlays.ShowBanner(DS.L("NEW_EVENT_ALERT"), ev.title, ev.whenText .. (ev.prizeGold > 0 and (" · " .. ev.prizeGold .. "g") or ""), DS.COLORS.GOLD_BRIGHT)
+end)
+
+DS.RegisterCallback("GUILD_GRADUATION_ALERT", function(alert)
+    DS.Overlays.ShowBanner(
+        DS.T("ASCENSO EN EL SINDICATO", "SYNDICATE PROMOTION"),
+        alert.name .. " -> " .. alert.rank,
+        DS.T("Ha superado las pruebas del Sindicato.", "Conquered the Syndicate trials."),
+        alert.rank == "Reaper" and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BRIGHT,
+        DS.L("CONGRATS_BTN"),
+        function() DS.Trials.SendCongratulation(alert.name, alert.rank) end
+    )
+end)
+
+DS.RegisterCallback("SOS_ALERT", function(sos)
+    local zName = DS.Data.GetZoneName(sos.mapID, sos.zoneText)
+    DS.Overlays.ShowBanner(
+        "SOS · " .. sos.player,
+        zName .. string.format(" (%.1f, %.1f)", sos.x or 0, sos.y or 0),
+        sos.layerID > 0 and ("Layer #" .. sos.layerID) or "",
+        DS.COLORS.CRIMSON_BRIGHT,
+        DS.T("Ver Mapa", "Open Map"),
+        function() DS.Map.FocusLocation(sos.mapID, sos.x, sos.y, "SOS: " .. sos.player, false) end
+    )
+end)
