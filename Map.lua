@@ -20,6 +20,13 @@ function DS.Map.BroadcastPosition()
     if mapID <= 0 then return end
     local inCombat = _G.InCombatLockdown and DS.SafeBool(_G.InCombatLockdown(), false) or false
 
+    -- Purge any stale first-name-only key matching our full name
+    for k in pairs(DS.Map.liveCoords) do
+        if k ~= DS.player.name and DS.IsSamePlayer(k, DS.player.name) then
+            DS.Map.liveCoords[k] = nil
+        end
+    end
+
     -- Store own position locally
     DS.Map.liveCoords[DS.player.name] = {
         name = DS.player.name,

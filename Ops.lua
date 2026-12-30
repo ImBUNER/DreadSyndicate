@@ -264,7 +264,7 @@ inviteFrame:SetScript("OnEvent", function(_, event, inviter)
     if event ~= "PARTY_INVITE_REQUEST" then return end
     local q = DS.char and DS.char.quickQueue
     if not (q and q.active and q.autoAccept and DS.db) then return end
-    local clean = DS.NormalizeName(DS.SafeStr(inviter, ""))
+    local clean = DS.ResolveCanonicalMemberName(DS.SafeStr(inviter, ""))
     if clean ~= "" and DS.db.members[clean] then
         if _G.AcceptGroup then pcall(_G.AcceptGroup) end
         if _G.StaticPopup_Hide then pcall(_G.StaticPopup_Hide, "PARTY_INVITE") end

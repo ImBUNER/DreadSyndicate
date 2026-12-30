@@ -5,7 +5,7 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.7"
+DS.VERSION = "1.0.8"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
@@ -381,6 +381,7 @@ DS.DEFAULTS_GLOBAL = {
 }
 
 DS.DEFAULTS_CHAR = {
+    fullName = "",
     onboardingDone = false,
     oathSigned = false,
     oathSignedAt = 0,
@@ -490,8 +491,151 @@ function DS.CanSeeOnMap(viewerRank, targetRank)
     return viewerRank <= targetRank
 end
 
-function DS.EnsureMemberRecord(name, class, level, rankLvl)
+function DS.ResolveCanonicalMemberName(name)
     name = DS.NormalizeName(name)
+    if name == "" then return "" end
+    -- If this is a first-name-only string (no space), check if we already know the full "First Last"
+    if not name:find(" ", 1, true) then
+        if DS.player and DS.player.name and DS.player.name:find(" ", 1, true) and DS.IsSamePlayer(name, DS.player.name) then
+            return DS.player.name
+        end
+        if DS.db and DS.db.members then
+            local low = name:lower() .. " "
+            for k in pairs(DS.db.members) do
+                if k:lower():sub(1, #low) == low then
+                    return k
+                end
+            end
+        end
+    end
+    return name
+end
+
+local function MergeMemberStats(dst, src)
+    if not dst or not src or dst == src then return end
+    dst.pts = math.max(dst.pts or 0, src.pts or 0)
+    dst.soloKills = math.max(dst.soloKills or 0, src.soloKills or 0)
+    dst.squadKills = math.max(dst.squadKills or 0, src.squadKills or 0)
+    dst.deaths = math.max(dst.deaths or 0, src.deaths or 0)
+    dst.bounties = math.max(dst.bounties or 0, src.bounties or 0)
+    dst.vendettas = math.max(dst.vendettas or 0, src.vendettas or 0)
+    dst.goldRaised = math.max(dst.goldRaised or 0, src.goldRaised or 0)
+    dst.bgPlayed = math.max(dst.bgPlayed or 0, src.bgPlayed or 0)
+    dst.bgWins = math.max(dst.bgWins or 0, src.bgWins or 0)
+    dst.bgTopHeal = math.max(dst.bgTopHeal or 0, src.bgTopHeal or 0)
+    dst.vouchesGiven = math.max(dst.vouchesGiven or 0, src.vouchesGiven or 0)
+    dst.currentStreak = math.max(dst.currentStreak or 0, src.currentStreak or 0)
+    dst.bestStreak = math.max(dst.bestStreak or 0, src.bestStreak or 0)
+    if (dst.version or "") == "" and (src.version or "") ~= "" then dst.version = src.version end
+    if src.online then dst.online = true end
+    if (src.lastSeen or 0) > (dst.lastSeen or 0) then dst.lastSeen = src.lastSeen end
+end
+
+function DS.DeduplicateMembers()
+    if not DS.db or not DS.db.members then return end
+    -- Index all full "First Last" names by their lowercase first name
+    local fullByFirst = {}
+    for k in pairs(DS.db.members) do
+        if k:find(" ", 1, true) then
+            local first = k:match("^([^%s]+)")
+            if first then fullByFirst[first:lower()] = k end
+        end
+    end
+    if DS.player and DS.player.name and DS.player.name:find(" ", 1, true) then
+        local first = DS.player.name:match("^([^%s]+)")
+        if first then fullByFirst[first:lower()] = DS.player.name end
+    end
+
+    -- Merge & delete any first-name-only duplicate when a full "First Last" exists
+    local toDelete = {}
+    for k, rec in pairs(DS.db.members) do
+        if not k:find(" ", 1, true) then
+            local fullKey = fullByFirst[k:lower()]
+            if fullKey and fullKey ~= k then
+                local dst = DS.db.members[fullKey]
+                if not dst then
+                    rec.name = fullKey
+                    DS.db.members[fullKey] = rec
+                else
+                    MergeMemberStats(dst, rec)
+                end
+                toDelete[#toDelete + 1] = k
+            end
+        end
+    end
+    for i = 1, #toDelete do
+        DS.db.members[toDelete[i]] = nil
+    end
+
+    -- Also clean any matching short-name duplicates in live Map coords
+    if DS.Map and DS.Map.liveCoords then
+        local delMap = {}
+        for k in pairs(DS.Map.liveCoords) do
+            if not k:find(" ", 1, true) and fullByFirst[k:lower()] then
+                delMap[#delMap + 1] = k
+            end
+        end
+        for i = 1, #delMap do
+            DS.Map.liveCoords[delMap[i]] = nil
+        end
+    end
+
+    -- Also clean matching short-name duplicates in Prospect BG queue
+    if DS.db.prospectQueue then
+        local delPQ = {}
+        for k, pq in pairs(DS.db.prospectQueue) do
+            if not k:find(" ", 1, true) then
+                local fullKey = fullByFirst[k:lower()]
+                if fullKey and fullKey ~= k then
+                    if not DS.db.prospectQueue[fullKey] then
+                        pq.name = fullKey
+                        DS.db.prospectQueue[fullKey] = pq
+                    end
+                    delPQ[#delPQ + 1] = k
+                end
+            end
+        end
+        for i = 1, #delPQ do
+            DS.db.prospectQueue[delPQ[i]] = nil
+        end
+    end
+
+    -- Migrate any Hall of Infamy holders/totals from first-name-only to full "First Surname"
+    if DS.db.infamy then
+        for _, st in pairs(DS.db.infamy) do
+            if type(st) == "table" then
+                if st.holder and not st.holder:find(" ", 1, true) then
+                    local fullKey = fullByFirst[st.holder:lower()]
+                    if fullKey then st.holder = fullKey end
+                end
+                if type(st.totals) == "table" then
+                    local delTot = {}
+                    for k, tot in pairs(st.totals) do
+                        if not k:find(" ", 1, true) then
+                            local fullKey = fullByFirst[k:lower()]
+                            if fullKey and fullKey ~= k then
+                                local dst = st.totals[fullKey]
+                                if not dst then
+                                    st.totals[fullKey] = tot
+                                else
+                                    dst.seconds = math.max(dst.seconds or 0, tot.seconds or 0)
+                                    dst.reconquests = math.max(dst.reconquests or 0, tot.reconquests or 0)
+                                end
+                                delTot[#delTot + 1] = k
+                            end
+                        end
+                    end
+                    for i = 1, #delTot do
+                        st.totals[delTot[i]] = nil
+                    end
+                end
+            end
+        end
+    end
+end
+
+function DS.EnsureMemberRecord(name, class, level, rankLvl)
+    name = DS.ResolveCanonicalMemberName(name)
     if name == "" then return nil end
     local rec = DS.db.members[name]
     if not rec then
@@ -523,6 +667,7 @@ function DS.EnsureMemberRecord(name, class, level, rankLvl)
         }
         DS.db.members[name] = rec
     else
+        rec.name = name
         if class and class ~= "" then rec.class = class end
         if level and level > 0 then rec.level = level end
         if rankLvl ~= nil then rec.rankLvl = rankLvl end
@@ -533,6 +678,17 @@ end
 function DS.RefreshPlayerInfo()
     local full = DS.GetUnitFullName("player")
     if full ~= "" then
+        -- Prefer cached full "First Surname" from Guild Roster if UnitName only returned first name
+        if not full:find(" ", 1, true) then
+            if DS.char and DS.char.fullName and DS.char.fullName:find(" ", 1, true) and DS.IsSamePlayer(full, DS.char.fullName) then
+                full = DS.char.fullName
+            elseif DS.db and DS.db.members then
+                local resolved = DS.ResolveCanonicalMemberName(full)
+                if resolved:find(" ", 1, true) then full = resolved end
+            end
+        elseif DS.char then
+            DS.char.fullName = full
+        end
         DS.player.name = full
     end
 
@@ -571,24 +727,7 @@ function DS.RefreshPlayerInfo()
     end
 
     if DS.player.inGuild and DS.db then
-        -- Merge/purge legacy first-name-only duplicate record (e.g. "Discarded" -> "Discarded Namtar")
-        local firstOnly = DS.player.name:match("^([^%s]+)")
-        if firstOnly and firstOnly ~= DS.player.name and DS.db.members[firstOnly] then
-            local old = DS.db.members[firstOnly]
-            local cur = DS.EnsureMemberRecord(DS.player.name, DS.player.class, DS.player.level, DS.player.rankLvl)
-            if cur and old then
-                cur.pts = math.max(cur.pts or 0, old.pts or 0)
-                cur.soloKills = math.max(cur.soloKills or 0, old.soloKills or 0)
-                cur.squadKills = math.max(cur.squadKills or 0, old.squadKills or 0)
-                cur.deaths = math.max(cur.deaths or 0, old.deaths or 0)
-                cur.bounties = math.max(cur.bounties or 0, old.bounties or 0)
-                cur.vendettas = math.max(cur.vendettas or 0, old.vendettas or 0)
-                cur.bgPlayed = math.max(cur.bgPlayed or 0, old.bgPlayed or 0)
-                cur.bgWins = math.max(cur.bgWins or 0, old.bgWins or 0)
-            end
-            DS.db.members[firstOnly] = nil
-        end
-
+        DS.DeduplicateMembers()
         local rec = DS.EnsureMemberRecord(DS.player.name, DS.player.class, DS.player.level, DS.player.rankLvl)
         if rec then
             rec.version = DS.VERSION
@@ -617,11 +756,19 @@ function DS.SyncGuildRoster()
     local numTotal = DS.SafeNum(_G.GetNumGuildMembers(), 0)
     if numTotal <= 0 then return end
 
-    local seenOnline = {}
+    local myGUID = _G.UnitGUID and DS.SafeStr(_G.UnitGUID("player"), "") or ""
+    local discoveredMyFullName = nil
+
     for i = 1, numTotal do
-        local name, rankName, rankIndex, level, _, zone, _, _, online, _, classFile = _G.GetGuildRosterInfo(i)
+        local name, rankName, rankIndex, level, _, zone, _, _, online, _, classFile, _, _, _, _, _, guid = _G.GetGuildRosterInfo(i)
         local cleanName = DS.NormalizeName(DS.SafeStr(name, ""))
         if cleanName ~= "" then
+            local cleanGuid = DS.SafeStr(guid, "")
+            -- Discover our exact full "First Surname" directly from the guild roster!
+            if (myGUID ~= "" and cleanGuid == myGUID) or (cleanName:find(" ", 1, true) and DS.IsSamePlayer(cleanName, DS.player.name)) then
+                discoveredMyFullName = cleanName
+            end
+
             local rLvl = DS.RankNameToLevel(rankName, rankIndex)
             local rec = DS.EnsureMemberRecord(cleanName, DS.SafeStr(classFile, "WARRIOR"), DS.SafeNum(level, 1), rLvl)
             if rec then
@@ -629,11 +776,26 @@ function DS.SyncGuildRoster()
                 rec.zoneName = DS.SafeStr(zone, "")
                 if rec.online then
                     rec.lastSeen = DS.Now()
-                    seenOnline[cleanName] = true
                 end
             end
         end
     end
+
+    if discoveredMyFullName and discoveredMyFullName ~= DS.player.name then
+        DS.player.name = discoveredMyFullName
+        if DS.char then DS.char.fullName = discoveredMyFullName end
+        local myRec = DS.EnsureMemberRecord(DS.player.name, DS.player.class, DS.player.level, DS.player.rankLvl)
+        if myRec then
+            myRec.version = DS.VERSION
+            myRec.online = true
+        end
+    end
+
+    DS.DeduplicateMembers()
+    if DS.Map and DS.Map.BroadcastPosition then
+        DS.Map.BroadcastPosition()
+    end
+    DS.FireCallback("PLAYER_INFO_UPDATED", DS.player)
     DS.FireCallback("ROSTER_UPDATED")
 end
 
@@ -656,6 +818,7 @@ DS.frame:SetScript("OnEvent", function(_, event, arg1, ...)
         _G.DreadSyndicateCharDB = CopyDefaults(_G.DreadSyndicateCharDB, DS.DEFAULTS_CHAR)
         DS.db = _G.DreadSyndicateDB
         DS.char = _G.DreadSyndicateCharDB
+        DS.DeduplicateMembers()
 
         DS.FireCallback("DB_READY")
     elseif event == "PLAYER_LOGIN" then

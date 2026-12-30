@@ -316,7 +316,7 @@ end
 function DS.Bounties.FindGuildmateOnLayer(layerID)
     if not layerID or layerID <= 0 or not DS.db then return nil end
     for name, rec in pairs(DS.db.members) do
-        if name ~= DS.player.name and rec.online and rec.layerID == layerID then
+        if not DS.IsSamePlayer(name, DS.player.name) and rec.online and rec.layerID == layerID then
             return name
         end
     end

@@ -157,6 +157,7 @@ local function RenderOverview(c, track)
         y = y - 128
 
         -- 2. Live Syndicate Pulse (4 compact status cards)
+        DS.DeduplicateMembers()
         local onlineCnt, activeBnt, prospectCnt, pendingCmd = 0, 0, 0, 0
         for _, m in pairs(DS.db.members or {}) do if m.online then onlineCnt = onlineCnt + 1 end end
         for i = 1, #(DS.db.bounties or {}) do if DS.db.bounties[i].status == "ACTIVE" then activeBnt = activeBnt + 1 end end
@@ -808,6 +809,7 @@ local function RenderMap(c, track)
         y = y - 40
     end
 
+    DS.DeduplicateMembers()
     local vis = DS.Map.GetVisibleDeployment()
     local q = DS.Trim(subState.mapSearch):lower()
     local list = {}
@@ -840,9 +842,10 @@ local function RenderMap(c, track)
         card:SetPoint("TOPLEFT", col * 322, y - row * 68)
 
         local rIcon = DS.GetRankIconMarkup(m.rankLvl, 14)
-        local nLbl = DS.UI.CreateLabel(card, string.format("%s |c%s%s|r  |c%s%s|r", rIcon, DS.Data.GetClassHex(m.class), m.name, rInfo.hex, rInfo.name), 11, DS.COLORS.BONE, "LEFT")
+        local nLbl = DS.UI.CreateLabel(card, string.format("%s  |c%s%s|r", rIcon, DS.Data.GetClassHex(m.class), m.name), 11, DS.COLORS.BONE, "LEFT")
         nLbl:SetPoint("TOPLEFT", 10, -10)
-        local zLbl = DS.UI.CreateLabel(card, string.format("%s (%.1f, %.1f)%s", DS.Data.GetZoneName(m.mapID), m.x or 0, m.y or 0, m.layerID > 0 and (" · L#" .. m.layerID) or ""), 10, DS.COLORS.STEEL_DIM, "LEFT")
+        local zLbl = DS.UI.CreateLabel(card, string.format("|c%s[%s]|r  ·  %s (%.1f, %.1f)%s",
+            rInfo.hex, rInfo.name, DS.Data.GetZoneName(m.mapID), m.x or 0, m.y or 0, m.layerID > 0 and (" · L#" .. m.layerID) or ""), 10, DS.COLORS.STEEL_DIM, "LEFT")
         zLbl:SetPoint("BOTTOMLEFT", 10, 10)
 
         local mBtn = DS.UI.CreateButton(card, "Map (M)", 64, 22, "ghost", function()
@@ -860,10 +863,15 @@ end
 
 local function RenderRankings(c, track)
     local y = RenderTabGuide(c, track, "RANKINGS", 0)
+    DS.DeduplicateMembers()
 
     local list = {}
     for _, rec in pairs(DS.db.members) do list[#list + 1] = rec end
-    table.sort(list, function(a, b) return (a.pts or 0) > (b.pts or 0) end)
+    table.sort(list, function(a, b)
+        if (a.pts or 0) ~= (b.pts or 0) then return (a.pts or 0) > (b.pts or 0) end
+        if (a.rankLvl or 7) ~= (b.rankLvl or 7) then return (a.rankLvl or 7) < (b.rankLvl or 7) end
+        return (a.name or "") < (b.name or "")
+    end)
 
     local pageItems, curP, totP = DS.UI.Paginate(list, subState.rankPage, 9)
     subState.rankPage = curP
@@ -875,11 +883,14 @@ local function RenderRankings(c, track)
         local row = track(DS.UI.CreateCard(c, 632, 40, rankNum == 1 and DS.COLORS.GOLD_BRIGHT or DS.COLORS.BORDER))
         row:SetPoint("TOPLEFT", 0, y)
 
-        local titles = DS.Infamy.GetPlayerTitles(m.name)
-        local tBadge = (#titles > 0) and ("  |cFFC49B3E[" .. titles[1] .. "]|r") or ""
         local rIcon = DS.GetRankIconMarkup(m.rankLvl, 14)
-        local left = DS.UI.CreateLabel(row, string.format("#%d  %s |c%s%s|r  |c%s%s|r%s", rankNum, rIcon, DS.Data.GetClassHex(m.class), m.name, rInfo.hex, rInfo.name, tBadge), 11, DS.COLORS.BONE, "LEFT")
+        local left = DS.UI.CreateLabel(row, string.format("#%d  %s  |c%s%s|r", rankNum, rIcon, DS.Data.GetClassHex(m.class), m.name), 11, DS.COLORS.BONE, "LEFT")
         left:SetPoint("LEFT", 10, 0)
+
+        local titles = DS.Infamy.GetPlayerTitles(m.name)
+        local tBadge = (#titles > 0) and ("  |cFFC49B3E· " .. titles[1] .. "|r") or ""
+        local mid = DS.UI.CreateLabel(row, string.format("|c%s[%s]|r%s", rInfo.hex, rInfo.name, tBadge), 10, DS.COLORS.STEEL_DIM, "LEFT")
+        mid:SetPoint("LEFT", 258, 0)
 
         local right = DS.UI.CreateLabel(row, string.format("Solo:%d  BG:%dW  |cFFC49B3E%d pts|r", m.soloKills or 0, m.bgWins or 0, m.pts or 0), 11, DS.COLORS.STEEL_DIM, "RIGHT")
         right:SetPoint("RIGHT", -10, 0)
@@ -1039,16 +1050,25 @@ local function RenderCommand(c, track)
         ping:SetPoint("TOPLEFT", 0, y)
         y = y - 36
 
+        DS.DeduplicateMembers()
         local list = {}
         for _, m in pairs(DS.db.members) do if m.online then list[#list + 1] = m end end
+        table.sort(list, function(a, b)
+            if (a.rankLvl or 7) ~= (b.rankLvl or 7) then return (a.rankLvl or 7) < (b.rankLvl or 7) end
+            return (a.name or "") < (b.name or "")
+        end)
         local pageItems, curP, totP = DS.UI.Paginate(list, subState.cmdPage, 7)
         subState.cmdPage = curP
         for i = 1, #pageItems do
             local m = pageItems[i]
+            local rInfo = DS.GetRankInfo(m.rankLvl)
+            local rIcon = DS.GetRankIconMarkup(m.rankLvl, 14)
             local row = track(DS.UI.CreateCard(c, 632, 40, m.version == DS.VERSION and DS.COLORS.GREEN or DS.COLORS.GOLD))
             row:SetPoint("TOPLEFT", 0, y)
-            local l = DS.UI.CreateLabel(row, m.name .. " (" .. DS.GetRankInfo(m.rankLvl).name .. ")", 11, DS.COLORS.BONE, "LEFT")
+            local l = DS.UI.CreateLabel(row, string.format("%s  |c%s%s|r", rIcon, DS.Data.GetClassHex(m.class), m.name), 11, DS.COLORS.BONE, "LEFT")
             l:SetPoint("LEFT", 10, 0)
+            local mid = DS.UI.CreateLabel(row, string.format("|c%s[%s]|r", rInfo.hex, rInfo.name), 10, DS.COLORS.STEEL_DIM, "LEFT")
+            mid:SetPoint("LEFT", 268, 0)
             local r = DS.UI.CreateLabel(row, m.version ~= "" and ("v" .. m.version) or DS.T("Sin respuesta", "No response"), 11, m.version == DS.VERSION and DS.COLORS.GREEN or DS.COLORS.CRIMSON_BRIGHT, "RIGHT")
             r:SetPoint("RIGHT", -10, 0)
             y = y - 46
@@ -1304,7 +1324,7 @@ function DS.MainFrame.Refresh()
     local titleStr = (#titles > 0) and ("  ·  |cFFC49B3E" .. table.concat(titles, " · ") .. "|r") or ""
     if DS.IsMember() then
         local rIcon = DS.GetRankIconMarkup(DS.player.rankLvl, 13)
-        f.subInfo:SetText(string.format("%s |c%s%s|r  ·  |c%s%s|r%s",
+        f.subInfo:SetText(string.format("%s  |c%s%s|r  |cFF6A6662—|r  |c%s[%s]|r%s",
             rIcon, DS.Data.GetClassHex(DS.player.class), DS.player.name, rInfo.hex, rInfo.name, titleStr))
     else
         f.subInfo:SetText(DS.T("Portal Público Externo · ", "External Public Portal · ") .. DS.player.name)

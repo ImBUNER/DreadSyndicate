@@ -58,7 +58,7 @@ function DS.Infamy.GetPlayerTitles(playerName)
     for i = 1, #DS.INFAMY_TITLES do
         local def = DS.INFAMY_TITLES[i]
         local st = DS.db.infamy[def.id]
-        if st and st.holder == playerName and not st.hibernating then
+        if st and st.holder and DS.IsSamePlayer(st.holder, playerName) and not st.hibernating then
             out[#out + 1] = DS.Infamy.GetTitleLabel(def.id)
         end
     end
@@ -80,6 +80,7 @@ end
 
 function DS.Infamy.Recalculate(silent)
     if not DS.db then return end
+    if DS.DeduplicateMembers then DS.DeduplicateMembers() end
     DS.Infamy.EnsureInit()
     local now = DS.Now()
 

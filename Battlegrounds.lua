@@ -22,7 +22,7 @@ local function CollectGuildmatesInGroup()
     for i = 1, n do
         local unit = prefix .. i
         if _G.UnitExists and DS.SafeBool(_G.UnitExists(unit), false) then
-            local name = DS.GetUnitFullName(unit)
+            local name = DS.ResolveCanonicalMemberName(DS.GetUnitFullName(unit))
             if name ~= "" and not DS.IsSamePlayer(name, DS.player.name) and DS.db.members[name] then
                 mates[#mates + 1] = name
             end
