@@ -35,7 +35,7 @@ DS.LOCALES = {
     TAB_BOUNTIES = { ES = "Contratos & Vendetta",EN = "Bounties & Vendetta" },
     TAB_BGS      = { ES = "Historial de BGs",    EN = "BG History" },
     TAB_OPS      = { ES = "Escuadras & Eventos", EN = "Squads & Events" },
-    TAB_MAP      = { ES = "Despliegue & Mapa",   EN = "Deployment & Map" },
+    TAB_MAP      = { ES = "Radar",               EN = "Radar" },
     TAB_RANKINGS = { ES = "Rankings",            EN = "Rankings" },
     TAB_INFAMY   = { ES = "Salón de la Infamia", EN = "Hall of Infamy" },
     TAB_COMMAND  = { ES = "Mando & Disciplina",  EN = "Command & Discipline" },
@@ -336,8 +336,8 @@ DS.TAB_GUIDES = {
         EN = "Form PvP squads without spamming guild chat and RSVP to official Tournaments and Mass Hunts hosted by Command.",
     },
     MAP = {
-        ES = "Despliegue táctico en tiempo real. La visibilidad fluye estrictamente de arriba hacia abajo: solo ves a tu rango e inferiores, también sobre el Mapa (M).",
-        EN = "Live tactical deployment. Visibility flows strictly top-down: you only see your rank and below, also rendered directly on the World Map (M).",
+        ES = "Radar táctico en tiempo real. La visibilidad fluye estrictamente de arriba hacia abajo: solo ves a tu rango e inferiores, también sobre el Mapa (M).",
+        EN = "Live tactical radar. Visibility flows strictly top-down: you only see your rank and below, also rendered directly on the World Map (M).",
     },
     RANKINGS = {
         ES = "Clasificación de Crédito del Sindicato, rachas y actividad PvP de todos los hermanos.",
