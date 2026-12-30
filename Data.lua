@@ -146,6 +146,22 @@ function DS.Data.GetBGName(key)
     return DS.GetLang() == "ES" and bg.es or bg.en
 end
 
+DS.Data.RACES = {
+    HUMAN    = { es = "Humano",           en = "Human" },
+    DWARF    = { es = "Enano",            en = "Dwarf" },
+    NIGHTELF = { es = "Elfo de la Noche", en = "Night Elf" },
+    GNOME    = { es = "Gnomo",            en = "Gnome" },
+    HIGHELF  = { es = "Alto Elfo",        en = "High Elf" },
+    DRAENEI  = { es = "Draenei",          en = "Draenei" },
+    ORC      = { es = "Orco",             en = "Orc" },
+    SCOURGE  = { es = "No-muerto",        en = "Undead" },
+    UNDEAD   = { es = "No-muerto",        en = "Undead" },
+    TAUREN   = { es = "Tauren",           en = "Tauren" },
+    TROLL    = { es = "Trol",             en = "Troll" },
+    GOBLIN   = { es = "Goblin",           en = "Goblin" },
+    BLOODELF = { es = "Elfo de Sangre",   en = "Blood Elf" },
+}
+
 function DS.Data.GetClassName(classFile)
     local c = DS.Data.CLASSES[(classFile or ""):upper()]
     if not c then return DS.SafeStr(classFile, "") end
@@ -155,6 +171,31 @@ end
 function DS.Data.GetClassHex(classFile)
     local c = DS.Data.CLASSES[(classFile or ""):upper()]
     return c and c.hex or "FFD8D2C5"
+end
+
+function DS.Data.GetRaceName(raceFile)
+    local key = DS.SafeStr(raceFile, ""):gsub("[%s%-_]+", ""):upper()
+    if key == "" then return "" end
+    local r = DS.Data.RACES[key]
+    if r then return DS.GetLang() == "ES" and r.es or r.en end
+    return DS.SafeStr(raceFile, "")
+end
+
+function DS.Data.FormatUnitMeta(level, classFile, raceFile)
+    local parts = {}
+    local lvl = tonumber(level) or 0
+    if lvl > 0 then
+        parts[#parts + 1] = (DS.GetLang() == "ES" and "Nv. " or "Lv. ") .. tostring(lvl)
+    end
+    local cls = DS.Data.GetClassName(classFile)
+    if cls ~= "" then
+        parts[#parts + 1] = "|c" .. DS.Data.GetClassHex(classFile) .. cls .. "|r"
+    end
+    local race = DS.Data.GetRaceName(raceFile)
+    if race ~= "" then
+        parts[#parts + 1] = race
+    end
+    return table.concat(parts, " · ")
 end
 
 function DS.Data.GetCurrentPlayerLocation()

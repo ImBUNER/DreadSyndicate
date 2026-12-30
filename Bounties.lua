@@ -128,7 +128,7 @@ function DS.Bounties.FindActiveTarget(targetName)
     return nil
 end
 
-function DS.Bounties.PublishAutoVendetta(targetName, targetClass, targetLevel, mapID, x, y, victimName, fromNetwork)
+function DS.Bounties.PublishAutoVendetta(targetName, targetClass, targetLevel, mapID, x, y, victimName, fromNetwork, targetRace)
     if not DS.db then return nil end
     targetName = DS.NormalizeName(targetName)
     if targetName == "" then return nil end
@@ -139,6 +139,9 @@ function DS.Bounties.PublishAutoVendetta(targetName, targetClass, targetLevel, m
         existing.mapID = mapID or existing.mapID
         existing.x = x or existing.x
         existing.y = y or existing.y
+        if targetClass and targetClass ~= "" then existing.targetClass = targetClass end
+        if targetLevel and targetLevel > 0 then existing.targetLevel = targetLevel end
+        if targetRace and targetRace ~= "" then existing.targetRace = targetRace end
         existing.spottedAt = DS.Now()
         existing.expiresAt = DS.Now() + 48 * 3600
         DS.FireCallback("BOUNTIES_UPDATED")
@@ -153,6 +156,7 @@ function DS.Bounties.PublishAutoVendetta(targetName, targetClass, targetLevel, m
         target = targetName,
         targetClass = targetClass or "WARRIOR",
         targetLevel = targetLevel or 60,
+        targetRace = targetRace or "",
         gold = 0,
         client = victimName or DS.player.name,
         postedBy = victimName or DS.player.name,
@@ -171,14 +175,14 @@ function DS.Bounties.PublishAutoVendetta(targetName, targetClass, targetLevel, m
         DS.Comm.SendGuild("BNT_ADD", {
             entry.id, "VENDETTA", "KILL", entry.target, entry.targetClass, tostring(entry.targetLevel),
             "0", entry.client, entry.postedBy, tostring(entry.mapID), tostring(entry.x), tostring(entry.y),
-            tostring(entry.layerID), "",
+            tostring(entry.layerID), "", entry.targetRace,
         })
     end
     DS.FireCallback("BOUNTIES_UPDATED")
     return entry
 end
 
-function DS.Bounties.PublishManualVendetta(targetName, targetClass, mapID, notes)
+function DS.Bounties.PublishManualVendetta(targetName, targetClass, mapID, notes, targetLevel, targetRace)
     local quota, rem, allowed = DS.Bounties.GetWeeklyVendettaInfo()
     if not allowed then
         DS.Print(DS.T("Has agotado tu cuota semanal de Vendettas manuales.", "You have exhausted your weekly manual Vendetta quota."))
@@ -199,7 +203,8 @@ function DS.Bounties.PublishManualVendetta(targetName, targetClass, mapID, notes
         status = "ACTIVE",
         target = targetName,
         targetClass = targetClass or "WARRIOR",
-        targetLevel = 60,
+        targetLevel = tonumber(targetLevel) or 60,
+        targetRace = targetRace or "",
         gold = 0,
         client = DS.player.name,
         postedBy = DS.player.name,
@@ -216,9 +221,9 @@ function DS.Bounties.PublishManualVendetta(targetName, targetClass, mapID, notes
     }
     table.insert(DS.db.bounties, 1, entry)
     DS.Comm.SendGuild("BNT_ADD", {
-        entry.id, "VENDETTA", "KILL", entry.target, entry.targetClass, "60",
+        entry.id, "VENDETTA", "KILL", entry.target, entry.targetClass, tostring(entry.targetLevel),
         "0", entry.client, entry.postedBy, tostring(entry.mapID), tostring(entry.x), tostring(entry.y),
-        tostring(entry.layerID), entry.notes,
+        tostring(entry.layerID), entry.notes, entry.targetRace,
     })
     DS.FireCallback("BOUNTIES_UPDATED")
     return entry
@@ -239,6 +244,7 @@ function DS.Bounties.PublishContract(data)
         target = targetName,
         targetClass = data.targetClass or "WARRIOR",
         targetLevel = tonumber(data.targetLevel) or 60,
+        targetRace = data.targetRace or "",
         gold = math.max(0, math.floor(tonumber(data.gold) or 0)),
         client = clientName,
         postedBy = DS.player.name,
@@ -256,7 +262,7 @@ function DS.Bounties.PublishContract(data)
     DS.Comm.SendGuild("BNT_ADD", {
         entry.id, "BOUNTY", entry.service, entry.target, entry.targetClass, tostring(entry.targetLevel),
         tostring(entry.gold), entry.client, entry.postedBy, tostring(entry.mapID), tostring(entry.x), tostring(entry.y),
-        tostring(entry.layerID), entry.notes,
+        tostring(entry.layerID), entry.notes, entry.targetRace,
     })
     DS.FireCallback("BOUNTIES_UPDATED")
     return entry
@@ -340,9 +346,12 @@ function DS.Bounties.RequestPlanBLayer(bountyId)
     return false
 end
 
-function DS.Bounties.OnTargetSpotted(targetName, classFile, level)
+function DS.Bounties.OnTargetSpotted(targetName, classFile, level, raceFile)
     local b = DS.Bounties.FindActiveTarget(targetName)
     if not b then return end
+    if classFile and classFile ~= "" then b.targetClass = classFile end
+    if level and level > 0 then b.targetLevel = level end
+    if raceFile and raceFile ~= "" then b.targetRace = raceFile end
     local now = DS.Now()
     if (now - (b.spottedAt or 0)) < 20 then return end
     local mapID, x, y = DS.Data.GetCurrentPlayerLocation()
@@ -474,6 +483,7 @@ DS.Comm.Register("BNT_ADD", function(fields, sender)
         target = fields[4] or "",
         targetClass = fields[5] or "WARRIOR",
         targetLevel = tonumber(fields[6]) or 60,
+        targetRace = fields[15] or "",
         gold = tonumber(fields[7]) or 0,
         client = fields[8] or sender,
         postedBy = fields[9] or sender,

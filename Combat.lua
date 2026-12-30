@@ -95,6 +95,8 @@ function DS.Combat.InspectUnit(unit, markEngaged)
 
     local _, classFile = _G.UnitClass and _G.UnitClass(unit) or nil, nil
     classFile = DS.SafeStr(classFile, "WARRIOR")
+    local _, raceFile = _G.UnitRace and _G.UnitRace(unit) or nil, nil
+    raceFile = DS.SafeStr(raceFile, "")
     local level = _G.UnitLevel and DS.SafeNum(_G.UnitLevel(unit), 0) or 0
     if level < 0 then level = 60 end -- Skull/boss-level enemy player
     local guid = _G.UnitGUID and DS.SafeStr(_G.UnitGUID(unit), "") or ""
@@ -108,6 +110,7 @@ function DS.Combat.InspectUnit(unit, markEngaged)
             name = name,
             guid = guid,
             class = classFile,
+            race = raceFile,
             level = level,
             faction = unitFaction,
             lastSeen = now,
@@ -120,13 +123,14 @@ function DS.Combat.InspectUnit(unit, markEngaged)
         info.lastSeen = now
         if guid ~= "" then info.guid = guid end
         if classFile ~= "" then info.class = classFile end
+        if raceFile ~= "" then info.race = raceFile end
         if level > 0 then info.level = level end
         if markEngaged then info.engagedAt = now end
     end
 
     -- Spot active bounty/vendetta target automatically
     if DS.Bounties and DS.Bounties.OnTargetSpotted then
-        DS.Bounties.OnTargetSpotted(name, classFile, level)
+        DS.Bounties.OnTargetSpotted(name, classFile, level, raceFile)
     end
 
     -- Detect alive -> dead transition on engaged hostile player (Feign Death safe)
@@ -235,6 +239,7 @@ function DS.Combat.RecordOpenWorldKill(victimInfo, forcedType)
         killerClass = DS.player.class,
         victim = vName,
         victimClass = vClass,
+        victimRace = DS.SafeStr(victimInfo.race, ""),
         victimLevel = vLevel,
         killType = killType,
         groupMode = groupMode,
@@ -353,6 +358,7 @@ function DS.Combat.RecordOpenWorldDeath(attackerInfo)
         ts = now,
         killer = attackerInfo.name,
         killerClass = attackerInfo.class or "WARRIOR",
+        killerRace = attackerInfo.race or "",
         killerLevel = attackerInfo.level or 60,
         victim = DS.player.name,
         victimRank = DS.player.rankLvl,
@@ -373,7 +379,7 @@ function DS.Combat.RecordOpenWorldDeath(attackerInfo)
 
     -- Auto-publish 48h Vendetta
     if DS.Bounties and DS.Bounties.PublishAutoVendetta then
-        DS.Bounties.PublishAutoVendetta(attackerInfo.name, attackerInfo.class, attackerInfo.level, mapID, x, y, DS.player.name)
+        DS.Bounties.PublishAutoVendetta(attackerInfo.name, attackerInfo.class, attackerInfo.level, mapID, x, y, DS.player.name, false, attackerInfo.race)
     end
 
     if DS.Infamy and DS.Infamy.Recalculate then
@@ -390,6 +396,7 @@ function DS.Combat.RecordOpenWorldDeath(attackerInfo)
         tostring(x),
         tostring(y),
         zoneText,
+        attackerInfo.race or "",
     })
 
     DS.FireCallback("FALL_BANNER", entry)

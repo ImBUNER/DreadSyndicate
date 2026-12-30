@@ -66,7 +66,7 @@ function DS.UI.CreateButton(parent, text, w, h, style, onClick)
     local tc = DS.COLORS.BONE
     if style == "crimson" then
         bg = DS.COLORS.CRIMSON
-        bd = DS.COLORS.CRIMSON_BRIGHT
+        bd = DS.COLORS.CRIMSON_BORDER
         tc = DS.COLORS.BONE
     elseif style == "gold" then
         bg = { 0.22, 0.17, 0.06, 0.96 }

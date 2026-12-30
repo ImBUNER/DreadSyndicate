@@ -86,7 +86,7 @@ local function RenderOverview(c, track)
     local latestEv = DS.Ops and DS.Ops.GetLatestUnreadEvent and DS.Ops.GetLatestUnreadEvent() or nil
     if latestEv and not DS.IsProspect() then
         local isLord = (latestEv.authorRank == 0)
-        local strip = track(DS.UI.CreateCard(c, 632, 30, isLord and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON))
+        local strip = track(DS.UI.CreateCard(c, 632, 30, isLord and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BORDER))
         strip:SetPoint("TOPLEFT", 0, y)
         local evTxt = DS.UI.CreateLabel(strip,
             string.format("|c%s[%s]|r %s  ·  %s%s",
@@ -162,7 +162,7 @@ local function RenderOverview(c, track)
 
     -- Trials Card
     local prog = showReaper and DS.Trials.GetReaperProgress() or DS.Trials.GetProspectProgress()
-    local card = track(DS.UI.CreateCard(c, 632, 326, showReaper and DS.COLORS.GOLD or DS.COLORS.CRIMSON))
+    local card = track(DS.UI.CreateCard(c, 632, 326, showReaper and DS.COLORS.GOLD or DS.COLORS.CRIMSON_BORDER))
     card:SetPoint("TOPLEFT", 0, y)
 
     local tTitle = DS.UI.CreateLabel(card, showReaper and DS.L("TRIAL_REAPER_TITLE") or DS.L("TRIAL_PROSPECT_TITLE"),
@@ -192,7 +192,7 @@ local function RenderOverview(c, track)
         local r = prog.reqs[i]
         local rLbl = DS.UI.CreateLabel(card, r.label, 11, r.done and DS.COLORS.GREEN or DS.COLORS.BONE, "LEFT")
         rLbl:SetPoint("TOPLEFT", 14, innerY)
-        local bar = DS.UI.CreateProgressBar(card, 604, 15, r.done and DS.COLORS.GREEN or (showReaper and DS.COLORS.GOLD or DS.COLORS.CRIMSON))
+        local bar = DS.UI.CreateProgressBar(card, 604, 15, r.done and DS.COLORS.GREEN or (showReaper and DS.COLORS.GOLD or DS.COLORS.CRIMSON_BORDER))
         bar:SetPoint("TOPLEFT", 14, innerY - 16)
         bar:SetProgress(r.cur, r.goal)
         innerY = innerY - 40
@@ -263,9 +263,13 @@ local function RenderLedger(c, track)
                 isLoss and DS.COLORS.ASH or (e.killType == "BOUNTY" and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BRIGHT), "LEFT")
             badge:SetPoint("TOPLEFT", 10, -7)
 
+            local enemyMeta = isLoss
+                and DS.Data.FormatUnitMeta(e.killerLevel, e.killerClass, e.killerRace)
+                or  DS.Data.FormatUnitMeta(e.victimLevel, e.victimClass, e.victimRace)
+            local metaSuffix = (enemyMeta ~= "") and ("  (" .. enemyMeta .. ")") or ""
             local rowLine = isLoss
-                and string.format("%s (Lv%d)  ->  %s", e.killer or "", e.killerLevel or 60, e.victim or "")
-                or  string.format("%s  ->  %s (Lv%d)", e.killer or "", e.victim or "", e.victimLevel or 60)
+                and string.format("%s%s  ->  %s", e.killer or "", metaSuffix, e.victim or "")
+                or  string.format("%s  ->  %s%s", e.killer or "", e.victim or "", metaSuffix)
             local names = DS.UI.CreateLabel(row, rowLine, 11, DS.COLORS.BONE, "LEFT")
             names:SetPoint("LEFT", badge, "RIGHT", 8, 0)
 
@@ -294,28 +298,28 @@ end
 local function RenderBounties(c, track)
     local y = RenderTabGuide(c, track, "BOUNTIES", 0)
 
-    -- Filter Row
-    local search = track(DS.UI.CreateInput(c, 145, 24, DS.L("SEARCH")))
+    -- Filter Row (clean spacing inside 632px, zero overlap)
+    local search = track(DS.UI.CreateInput(c, 112, 24, DS.L("SEARCH")))
     search:SetPoint("TOPLEFT", 0, y)
     search:SetText(subState.bountySearch)
     search._onChange = function(t) subState.bountySearch = t end
     search._onSubmit = function(t) subState.bountySearch = t; subState.bountyPage = 1; DS.MainFrame.Refresh() end
 
-    local minLbl = track(DS.UI.CreateLabel(c, DS.L("MIN_GOLD"), 10, DS.COLORS.GOLD, "LEFT"))
-    minLbl:SetPoint("LEFT", search, "RIGHT", 8, 0)
+    local minLbl = track(DS.UI.CreateLabel(c, DS.T("Mín:", "Min:"), 10, DS.COLORS.GOLD, "LEFT"))
+    minLbl:SetPoint("LEFT", search, "RIGHT", 6, 0)
 
-    local minIn = track(DS.UI.CreateInput(c, 52, 24, "0g"))
+    local minIn = track(DS.UI.CreateInput(c, 42, 24, "0g"))
     minIn:SetPoint("LEFT", minLbl, "RIGHT", 4, 0)
     minIn:SetText(subState.bountyMinGold)
     minIn._onChange = function(t) subState.bountyMinGold = t end
     minIn._onSubmit = function(t) subState.bountyMinGold = t; subState.bountyPage = 1; DS.MainFrame.Refresh() end
 
     local filters = {
-        { id = "ALL",      lbl = DS.L("ALL"),          w = 52 },
-        { id = "BOUNTY",   lbl = DS.L("BOUNTY_ONLY"),  w = 88 },
-        { id = "VENDETTA", lbl = DS.L("VENDETTA_ONLY"),w = 92 },
+        { id = "ALL",      lbl = DS.L("ALL"),                w = 48 },
+        { id = "BOUNTY",   lbl = DS.T("Contratos", "Gold"),  w = 74 },
+        { id = "VENDETTA", lbl = "Vendettas",                w = 74 },
     }
-    local fx = 266
+    local fx = 198
     for i = 1, #filters do
         local fl = filters[i]
         local b = track(DS.UI.CreateButton(c, fl.lbl, fl.w, 24, subState.bountyFilter == fl.id and "crimson" or "ghost", function()
@@ -325,17 +329,21 @@ local function RenderBounties(c, track)
         fx = fx + fl.w + 4
     end
 
-    -- Manual Weekly Vendetta Quick Button
+    -- Manual Weekly Vendetta Quick Button (captures target class, level & race automatically)
     local quota, rem = DS.Bounties.GetWeeklyVendettaInfo()
-    local qText = (quota == nil) and DS.L("UNLIMITED") or (rem .. "/" .. quota)
-    local vBtn = track(DS.UI.CreateButton(c, DS.L("MARK_VENDETTA", qText), 130, 24, "gold", function()
+    local qText = (quota == nil) and "∞" or (rem .. "/" .. quota)
+    local vBtn = track(DS.UI.CreateButton(c, "+ Vendetta (" .. qText .. ")", 136, 24, "gold", function()
         local target = _G.UnitExists and _G.UnitIsPlayer and DS.SafeBool(_G.UnitIsPlayer("target"), false)
             and DS.NormalizeName(DS.SafeStr(_G.UnitName("target"), "")) or ""
         if target == "" then
             DS.Print(DS.T("Selecciona un objetivo Alianza en target para marcar Vendetta manual.", "Target an Alliance player to place a manual Vendetta."))
             return
         end
-        DS.Bounties.PublishManualVendetta(target, "WARRIOR", 0, "Manual")
+        local _, tClass = _G.UnitClass and _G.UnitClass("target") or nil, nil
+        local _, tRace = _G.UnitRace and _G.UnitRace("target") or nil, nil
+        local tLvl = _G.UnitLevel and DS.SafeNum(_G.UnitLevel("target"), 60) or 60
+        if tLvl < 0 then tLvl = 60 end
+        DS.Bounties.PublishManualVendetta(target, DS.SafeStr(tClass, "WARRIOR"), 0, "Manual", tLvl, DS.SafeStr(tRace, ""))
     end))
     vBtn:SetPoint("TOPRIGHT", 0, y)
     y = y - 34
@@ -368,8 +376,9 @@ local function RenderBounties(c, track)
             local col = (idx - 1) % 2
             local row = math.floor((idx - 1) / 2)
             local isVip = DS.Bounties.IsVIPContract(b)
-            local card = track(DS.UI.CreateCard(c, 310, 178, isVip and DS.COLORS.GOLD_BRIGHT or (b.kind == "BOUNTY" and DS.COLORS.GOLD or DS.COLORS.CRIMSON)))
-            card:SetPoint("TOPLEFT", col * 322, y - row * 188)
+            local cardBorder = isVip and DS.COLORS.GOLD or (b.kind == "BOUNTY" and DS.COLORS.GOLD or DS.COLORS.CRIMSON_BORDER)
+            local card = track(DS.UI.CreateCard(c, 310, 186, cardBorder))
+            card:SetPoint("TOPLEFT", col * 322, y - row * 194)
 
             local tag = b.kind == "BOUNTY" and (isVip and "[VIP BOUNTY]" or "[BOUNTY]") or "[VENDETTA 48H]"
             local tLbl = DS.UI.CreateLabel(card, tag .. "  " .. b.target, 12, isVip and DS.COLORS.GOLD_BRIGHT or DS.COLORS.BONE, "LEFT")
@@ -378,19 +387,29 @@ local function RenderBounties(c, track)
             local goldLbl = DS.UI.CreateLabel(card, b.gold > 0 and (b.gold .. "g") or "+25 pts", 13, DS.COLORS.GOLD_BRIGHT, "RIGHT")
             goldLbl:SetPoint("TOPRIGHT", -10, -10)
 
+            -- Target Level, Class (colored) & Race line
+            local metaStr = DS.Data.FormatUnitMeta(b.targetLevel, b.targetClass, b.targetRace)
+            local metaLbl = DS.UI.CreateLabel(card, metaStr ~= "" and metaStr or DS.T("Nivel / Clase desconocidos", "Unknown Level / Class"), 10, DS.COLORS.BONE, "LEFT")
+            metaLbl:SetPoint("TOPLEFT", 10, -28)
+
             local zName = DS.Data.GetZoneName(b.mapID)
+            local coords = (b.x and b.x > 0) and string.format(" (%.1f, %.1f)", b.x, b.y) or ""
             local layerStr = (b.layerID and b.layerID > 0) and (" · Layer #" .. b.layerID) or ""
-            local locLbl = DS.UI.CreateLabel(card, zName .. layerStr, 10, DS.COLORS.STEEL_DIM, "LEFT")
-            locLbl:SetPoint("TOPLEFT", 10, -30)
+            local locLbl = DS.UI.CreateLabel(card, zName .. coords .. layerStr, 10, DS.COLORS.STEEL_DIM, "LEFT")
+            locLbl:SetPoint("TOPLEFT", 10, -45)
 
-            local clStat = DS.Bounties.GetClientStatus(b.client)
-            local clLbl = DS.UI.CreateLabel(card, DS.T("Cliente: ", "Client: ") .. (b.client or "-") .. " [" .. clStat .. "]", 10, DS.COLORS.BONE, "LEFT")
-            clLbl:SetPoint("TOPLEFT", 10, -48)
-
-            if b.gold > 0 then
-                local hCut, tCut, pct = DS.Bounties.GetSplit(b.gold, DS.player.rankLvl)
-                local splitLbl = DS.UI.CreateLabel(card, DS.L("HUNTER_CUT", pct, hCut, tCut), 10, DS.COLORS.GOLD, "LEFT")
-                splitLbl:SetPoint("TOPLEFT", 10, -66)
+            if b.kind == "BOUNTY" then
+                local clStat = DS.Bounties.GetClientStatus(b.client)
+                local clLbl = DS.UI.CreateLabel(card, DS.T("Cliente: ", "Client: ") .. (b.client or "-") .. " [" .. clStat .. "]", 10, DS.COLORS.BONE, "LEFT")
+                clLbl:SetPoint("TOPLEFT", 10, -62)
+                if b.gold > 0 then
+                    local hCut, tCut, pct = DS.Bounties.GetSplit(b.gold, DS.player.rankLvl)
+                    local splitLbl = DS.UI.CreateLabel(card, DS.L("HUNTER_CUT", pct, hCut, tCut), 10, DS.COLORS.GOLD, "LEFT")
+                    splitLbl:SetPoint("TOPLEFT", 10, -78)
+                end
+            else
+                local vLbl = DS.UI.CreateLabel(card, DS.T("Víctima: ", "Victim: ") .. (b.client or "-"), 10, DS.COLORS.STEEL_DIM, "LEFT")
+                vLbl:SetPoint("TOPLEFT", 10, -62)
             end
 
             local hunters = b.hunters or {}
@@ -401,7 +420,7 @@ local function RenderBounties(c, track)
                 if hunters[j].name == DS.player.name then iClaimed = true end
             end
             local hLbl = DS.UI.CreateLabel(card, DS.T("Cazadores (" .. #hunters .. "/2): ", "Hunters (" .. #hunters .. "/2): ") .. (#hNames > 0 and table.concat(hNames, ", ") or "-"), 10, DS.COLORS.STEEL_DIM, "LEFT")
-            hLbl:SetPoint("TOPLEFT", 10, -86)
+            hLbl:SetPoint("TOPLEFT", 10, -96)
 
             local canClaim, reason = DS.Bounties.CanClaim(b)
             local claimText = iClaimed and DS.T("Cazando...", "Hunting...")
@@ -413,10 +432,17 @@ local function RenderBounties(c, track)
             end)
             claimBtn:SetPoint("BOTTOMLEFT", 10, 38)
 
-            local planABtn = DS.UI.CreateButton(card, "Plan A (Cliente)", 142, 22, "gold", function()
-                DS.Bounties.RequestPlanALayer(b.id)
-            end)
-            planABtn:SetPoint("BOTTOMLEFT", 10, 10)
+            if b.kind == "BOUNTY" then
+                local planABtn = DS.UI.CreateButton(card, "Plan A (Cliente)", 142, 22, "gold", function()
+                    DS.Bounties.RequestPlanALayer(b.id)
+                end)
+                planABtn:SetPoint("BOTTOMLEFT", 10, 10)
+            else
+                local mapBtn = DS.UI.CreateButton(card, DS.T("Ver en Mapa (M)", "Show on Map (M)"), 142, 22, "gold", function()
+                    DS.Map.FocusLocation(b.mapID, b.x, b.y, "[VENDETTA] " .. b.target, false)
+                end)
+                mapBtn:SetPoint("BOTTOMLEFT", 10, 10)
+            end
 
             local planBBtn = DS.UI.CreateButton(card, "Plan B (Guild)", 138, 22, "ghost", function()
                 DS.Bounties.RequestPlanBLayer(b.id)
@@ -477,7 +503,7 @@ local function RenderBGs(c, track)
     else
         for i = 1, #pageItems do
             local m = pageItems[i]
-            local card = track(DS.UI.CreateCard(c, 632, 54, m.won and DS.COLORS.GREEN or DS.COLORS.CRIMSON))
+            local card = track(DS.UI.CreateCard(c, 632, 54, m.won and DS.COLORS.GREEN or DS.COLORS.CRIMSON_BORDER))
             card:SetPoint("TOPLEFT", 0, y)
 
             local res = m.won and DS.T("VICTORIA", "VICTORY") or DS.T("DERROTA", "DEFEAT")
@@ -602,7 +628,7 @@ local function RenderOps(c, track)
         subState.opsPage = curP
         for i = 1, #pageItems do
             local ev = pageItems[i]
-            local card = track(DS.UI.CreateCard(c, 632, 74, ev.authorRank == 0 and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON))
+            local card = track(DS.UI.CreateCard(c, 632, 74, ev.authorRank == 0 and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BORDER))
             card:SetPoint("TOPLEFT", 0, y)
             local prizeTxt = (ev.prizeGold or 0) > 0 and (ev.prizeGold .. "g") or DS.L("NO_PRIZE")
             local l1 = DS.UI.CreateLabel(card, ev.title .. "  ·  " .. ev.whenText, 12, DS.COLORS.GOLD_BRIGHT, "LEFT")
@@ -799,7 +825,7 @@ local function RenderInfamy(c, track)
         local rCur, rTot, rCnt = DS.Infamy.GetReignSummary(def.id)
         local col = (idx - 1) % 2
         local row = math.floor((idx - 1) / 2)
-        local card = track(DS.UI.CreateCard(c, 310, 142, DS.COLORS.CRIMSON))
+        local card = track(DS.UI.CreateCard(c, 310, 142, DS.COLORS.CRIMSON_BORDER))
         card:SetPoint("TOPLEFT", col * 322, y - row * 150)
 
         local tLbl = DS.UI.CreateLabel(card, DS.Infamy.GetTitleLabel(def.id), 12, DS.COLORS.GOLD_BRIGHT, "LEFT")
@@ -862,7 +888,7 @@ local function RenderCommand(c, track)
         subState.cmdPage = curP
         for i = 1, #pageItems do
             local app = pageItems[i]
-            local card = track(DS.UI.CreateCard(c, 632, 74, app.archived and DS.COLORS.BORDER or DS.COLORS.CRIMSON))
+            local card = track(DS.UI.CreateCard(c, 632, 74, app.archived and DS.COLORS.BORDER or DS.COLORS.CRIMSON_BORDER))
             card:SetPoint("TOPLEFT", 0, y)
             local hdr = DS.UI.CreateLabel(card, string.format("[%s] %s (Lv%d) -> %s %s",
                 app.kind, app.sender, app.senderLevel or 60, app.target ~= "" and app.target or app.service,
@@ -965,7 +991,7 @@ local function RenderCommand(c, track)
         subState.cmdPage = curP
         for i = 1, #pageItems do
             local it = pageItems[i]
-            local card = track(DS.UI.CreateCard(c, 632, 108, it.status == "RESOLVED" and DS.COLORS.GREEN or DS.COLORS.CRIMSON))
+            local card = track(DS.UI.CreateCard(c, 632, 108, it.status == "RESOLVED" and DS.COLORS.GREEN or DS.COLORS.CRIMSON_BORDER))
             card:SetPoint("TOPLEFT", 0, y)
             local h = DS.UI.CreateLabel(card, string.format("[%s · %s] %s  ·  %s", it.category, it.status, it.sender, it.diag or ""), 11, DS.COLORS.GOLD_BRIGHT, "LEFT")
             h:SetPoint("TOPLEFT", 10, -8)
@@ -1038,7 +1064,7 @@ local function RenderPublicPortal(c, track)
         subBtn:SetPoint("TOPLEFT", 0, y)
     else
         -- Apply to the Guild (Ceremonial Quote + 3 Pillars + Verified Application)
-        local qBox = track(DS.UI.CreateCard(c, 632, 74, DS.COLORS.CRIMSON))
+        local qBox = track(DS.UI.CreateCard(c, 632, 74, DS.COLORS.CRIMSON_BORDER))
         qBox:SetPoint("TOPLEFT", 0, y)
         local qTxt = DS.UI.CreateLabel(qBox, DS.L("PUBLIC_OATH_QUOTE"), 12, DS.COLORS.GOLD_BRIGHT, "CENTER")
         qTxt:SetWidth(600)
@@ -1097,7 +1123,7 @@ end
 
 local function BuildMainFrame()
     if frame then return frame end
-    local f = DS.UI.CreatePanel("DreadSyndicateMainFrame", _G.UIParent, 860, 580, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON, 2)
+    local f = DS.UI.CreatePanel("DreadSyndicateMainFrame", _G.UIParent, 860, 580, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON_BORDER, 1)
     f:SetPoint("CENTER")
     f:SetFrameStrata("MEDIUM")
     f:SetMovable(true)

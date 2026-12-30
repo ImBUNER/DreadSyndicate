@@ -29,7 +29,7 @@ end
 
 local function BuildOnboardingFrame()
     if onboardingFrame then return onboardingFrame end
-    local f = DS.UI.CreatePanel("DreadSyndicateOnboarding", _G.UIParent, 520, 420, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON, 2)
+    local f = DS.UI.CreatePanel("DreadSyndicateOnboarding", _G.UIParent, 520, 420, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON_BORDER, 1)
     f:SetPoint("CENTER")
     f:SetFrameStrata("DIALOG")
     f:SetMovable(true)
@@ -134,7 +134,7 @@ function DS.Overlays.ShowOnboarding(step, readOnlyOath)
             anchor = tLbl
         end
 
-        local msgCard = track(DS.UI.CreateCard(c, 464, 96, DS.COLORS.CRIMSON))
+        local msgCard = track(DS.UI.CreateCard(c, 464, 96, DS.COLORS.CRIMSON_BORDER))
         msgCard:SetPoint("TOP", anchor, "BOTTOM", 0, -12)
         local greet = DS.UI.CreateLabel(msgCard, string.format(recog.greeting[lang], DS.player.name), 11, DS.COLORS.BONE, "CENTER")
         greet:SetWidth(438)
@@ -484,7 +484,7 @@ end
 
 function DS.Overlays.ShowCeremony(data)
     if not ceremonyModalFrame then
-        local f = DS.UI.CreatePanel("DreadSyndicateCeremonyModal", _G.UIParent, 480, 320, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON, 2)
+        local f = DS.UI.CreatePanel("DreadSyndicateCeremonyModal", _G.UIParent, 480, 320, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON_BORDER, 1)
         f:SetPoint("CENTER")
         f:SetFrameStrata("DIALOG")
         f.content = _G.CreateFrame("Frame", nil, f)
@@ -580,7 +580,7 @@ end
 
 function DS.Overlays.ShowFeedbackModal()
     if not feedbackModalFrame then
-        local f = DS.UI.CreatePanel("DreadSyndicateFeedbackModal", _G.UIParent, 420, 240, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON, 2)
+        local f = DS.UI.CreatePanel("DreadSyndicateFeedbackModal", _G.UIParent, 420, 240, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON_BORDER, 1)
         f:SetPoint("CENTER")
         f:SetFrameStrata("DIALOG")
         f:SetMovable(true)
@@ -715,7 +715,7 @@ end
 
 local function BuildMiniHUD()
     if miniHudFrame then return miniHudFrame end
-    local f = DS.UI.CreatePanel("DreadSyndicateMiniHUD", _G.UIParent, 210, 32, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON, 1)
+    local f = DS.UI.CreatePanel("DreadSyndicateMiniHUD", _G.UIParent, 210, 32, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON_BORDER, 1)
     f:SetPoint("TOP", _G.UIParent, "TOP", 0, -40)
     f:SetMovable(true)
     f:EnableMouse(true)

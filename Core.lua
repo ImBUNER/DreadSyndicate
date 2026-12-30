@@ -5,7 +5,7 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.3"
+DS.VERSION = "1.0.4"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
@@ -18,14 +18,15 @@ DS.MEDIA = {
     FLAT        = "Interface\\Buttons\\WHITE8x8",
 }
 
--- Heraldic Brand Palette
+-- Heraldic Brand Palette (muted dried-blood oxblood for eye comfort)
 DS.COLORS = {
     OBSIDIAN      = { 0.043, 0.043, 0.055, 0.96 }, -- #0B0B0E
     OBSIDIAN_CARD = { 0.075, 0.075, 0.095, 0.95 }, -- #131318
     OBSIDIAN_LITE = { 0.110, 0.110, 0.140, 0.95 }, -- #1C1C24
-    CRIMSON       = { 0.620, 0.071, 0.106, 1.00 }, -- #9E121B
-    CRIMSON_BRIGHT= { 0.840, 0.145, 0.196, 1.00 }, -- #D62532
-    CRIMSON_DARK  = { 0.300, 0.040, 0.060, 0.92 },
+    CRIMSON       = { 0.460, 0.085, 0.110, 1.00 }, -- Deep dried blood
+    CRIMSON_BRIGHT= { 0.680, 0.165, 0.205, 1.00 }, -- Soft crimson highlight
+    CRIMSON_BORDER= { 0.340, 0.085, 0.105, 0.92 }, -- Muted oxblood frame border
+    CRIMSON_DARK  = { 0.240, 0.055, 0.070, 0.92 },
     BONE          = { 0.847, 0.824, 0.773, 1.00 }, -- #D8D2C5
     STEEL_DIM     = { 0.540, 0.525, 0.500, 1.00 }, -- #8A8680
     GOLD          = { 0.769, 0.608, 0.243, 1.00 }, -- #C49B3E
