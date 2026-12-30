@@ -206,21 +206,30 @@ end
 local function RenderLedger(c, track)
     local y = RenderTabGuide(c, track, "LEDGER", 0)
 
-    local search = track(DS.UI.CreateInput(c, 220, 24, DS.L("SEARCH")))
+    local search = track(DS.UI.CreateInput(c, 168, 24, DS.L("SEARCH")))
     search:SetPoint("TOPLEFT", 0, y)
     search:SetText(subState.ledgerSearch)
-    search._onChange = function(t) subState.ledgerSearch = t; subState.ledgerPage = 1; DS.MainFrame.Refresh() end
+    search._onChange = function(t) subState.ledgerSearch = t end
+    search._onSubmit = function(t) subState.ledgerSearch = t; subState.ledgerPage = 1; DS.MainFrame.Refresh() end
 
-    local types = { "ALL", "SOLO", "SQUAD", "BOUNTY", "VENDETTA", "LOSS" }
-    local xOff = 228
+    local types = {
+        { id = "ALL",      w = 56 },
+        { id = "SOLO",     w = 56 },
+        { id = "SQUAD",    w = 82 },
+        { id = "BOUNTY",   w = 84 },
+        { id = "VENDETTA", w = 84 },
+        { id = "LOSS",     w = 58 },
+    }
+    local xOff = 176
     for i = 1, #types do
-        local tp = types[i]
+        local tp = types[i].id
+        local bw = types[i].w
         local lbl = tp == "ALL" and DS.L("ALL") or DS.L("TYPE_" .. tp)
-        local btn = track(DS.UI.CreateButton(c, lbl, 64, 24, subState.ledgerFilter == tp and "crimson" or "ghost", function()
+        local btn = track(DS.UI.CreateButton(c, lbl, bw, 24, subState.ledgerFilter == tp and "crimson" or "ghost", function()
             subState.ledgerFilter = tp; subState.ledgerPage = 1; DS.MainFrame.Refresh()
         end))
         btn:SetPoint("TOPLEFT", xOff, y)
-        xOff = xOff + 68
+        xOff = xOff + bw + 5
     end
     y = y - 34
 
@@ -286,7 +295,8 @@ local function RenderBounties(c, track)
     local search = track(DS.UI.CreateInput(c, 145, 24, DS.L("SEARCH")))
     search:SetPoint("TOPLEFT", 0, y)
     search:SetText(subState.bountySearch)
-    search._onChange = function(t) subState.bountySearch = t; subState.bountyPage = 1; DS.MainFrame.Refresh() end
+    search._onChange = function(t) subState.bountySearch = t end
+    search._onSubmit = function(t) subState.bountySearch = t; subState.bountyPage = 1; DS.MainFrame.Refresh() end
 
     local minLbl = track(DS.UI.CreateLabel(c, DS.L("MIN_GOLD"), 10, DS.COLORS.GOLD, "LEFT"))
     minLbl:SetPoint("LEFT", search, "RIGHT", 8, 0)
@@ -294,7 +304,8 @@ local function RenderBounties(c, track)
     local minIn = track(DS.UI.CreateInput(c, 52, 24, "0g"))
     minIn:SetPoint("LEFT", minLbl, "RIGHT", 4, 0)
     minIn:SetText(subState.bountyMinGold)
-    minIn._onChange = function(t) subState.bountyMinGold = t; subState.bountyPage = 1; DS.MainFrame.Refresh() end
+    minIn._onChange = function(t) subState.bountyMinGold = t end
+    minIn._onSubmit = function(t) subState.bountyMinGold = t; subState.bountyPage = 1; DS.MainFrame.Refresh() end
 
     local filters = {
         { id = "ALL",      lbl = DS.L("ALL"),          w = 52 },
@@ -424,7 +435,8 @@ local function RenderBGs(c, track)
     local search = track(DS.UI.CreateInput(c, 220, 24, DS.L("SEARCH")))
     search:SetPoint("TOPLEFT", 0, y)
     search:SetText(subState.bgSearch)
-    search._onChange = function(t) subState.bgSearch = t; subState.bgPage = 1; DS.MainFrame.Refresh() end
+    search._onChange = function(t) subState.bgSearch = t end
+    search._onSubmit = function(t) subState.bgSearch = t; subState.bgPage = 1; DS.MainFrame.Refresh() end
 
     local maps = { "ALL", "WSG", "AB", "DSI", "AV" }
     local mx = 230
@@ -618,7 +630,8 @@ local function RenderMap(c, track)
     local search = track(DS.UI.CreateInput(c, 190, 24, DS.L("SEARCH")))
     search:SetPoint("TOPLEFT", 0, y)
     search:SetText(subState.mapSearch)
-    search._onChange = function(t) subState.mapSearch = t; subState.mapPage = 1; DS.MainFrame.Refresh() end
+    search._onChange = function(t) subState.mapSearch = t end
+    search._onSubmit = function(t) subState.mapSearch = t; subState.mapPage = 1; DS.MainFrame.Refresh() end
 
     local sZone = track(DS.UI.CreateButton(c, DS.T("Por Zona", "By Zone"), 86, 24, subState.mapSort == "ZONE" and "crimson" or "ghost", function()
         subState.mapSort = "ZONE"; DS.MainFrame.Refresh()
@@ -1090,6 +1103,9 @@ local function BuildMainFrame()
     f:SetScript("OnDragStart", f.StartMoving)
     f:SetScript("OnDragStop", f.StopMovingOrSizing)
     f:Hide()
+    if _G.UISpecialFrames then
+        table.insert(_G.UISpecialFrames, "DreadSyndicateMainFrame")
+    end
 
     -- Prestige Header (56px height)
     f.header = DS.UI.CreatePanel(nil, f, 856, 56, DS.COLORS.OBSIDIAN_CARD, DS.COLORS.BORDER, 1)

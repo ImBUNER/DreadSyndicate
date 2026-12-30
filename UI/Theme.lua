@@ -124,17 +124,24 @@ function DS.UI.CreateInput(parent, w, h, placeholder)
     eb:SetTextColor(DS.COLORS.BONE[1], DS.COLORS.BONE[2], DS.COLORS.BONE[3], 1)
     DS.UI.ApplyBackdrop(eb, { 0.03, 0.03, 0.04, 0.98 }, DS.COLORS.BORDER, 1)
     eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-    eb:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    eb:SetScript("OnEnterPressed", function(self)
+        self:ClearFocus()
+        if self._onSubmit then self._onSubmit(self:GetText() or "") end
+    end)
 
     if placeholder then
         eb.placeholder = DS.UI.CreateLabel(eb, placeholder, 10, DS.COLORS.STEEL_DIM, "LEFT")
         eb.placeholder:SetPoint("LEFT", 7, 0)
-        eb:SetScript("OnTextChanged", function(self)
-            local txt = self:GetText() or ""
-            if txt == "" then self.placeholder:Show() else self.placeholder:Hide() end
-            if self._onChange then self._onChange(txt) end
-        end)
     end
+    eb:SetScript("OnTextChanged", function(self, isUserInput)
+        local txt = self:GetText() or ""
+        if self.placeholder then
+            if txt == "" then self.placeholder:Show() else self.placeholder:Hide() end
+        end
+        if isUserInput and self._onChange then
+            self._onChange(txt)
+        end
+    end)
     return eb
 end
 
@@ -196,7 +203,13 @@ function DS.UI.ClearChildren(container)
     if not container or not container._items then return end
     for i = 1, #container._items do
         local item = container._items[i]
-        if item and item.Hide then item:Hide() end
+        if item then
+            item._onChange = nil
+            item._onSubmit = nil
+            if item.ClearFocus then pcall(item.ClearFocus, item) end
+            if item.ClearAllPoints then item:ClearAllPoints() end
+            if item.Hide then item:Hide() end
+        end
     end
     container._items = {}
 end
