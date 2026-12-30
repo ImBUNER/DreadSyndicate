@@ -124,19 +124,110 @@ local function RenderOverview(c, track)
     end
     y = y - 64
 
-    -- Trial Mode Switcher (Prospect sees only Prospect Trials; Slayer+ sees Reaper Trials + option to review Prospect)
-    local showReaper = (not DS.IsProspect()) and (subState.overviewMode == "REAPER" or DS.player.rankLvl <= 5)
-    if DS.IsProspect() then showReaper = false end
+    -- Reaper+ (rankLvl 0..4: Dread Lord, Consul, Commander, Warden, Reaper) see Executive Syndicate Dashboard (NO trials!)
+    if DS.IsReaperOrHigher() then
+        local rInfo = DS.GetRankInfo(DS.player.rankLvl)
+        local recog = DS.RANK_RECOGNITION[DS.player.rankLvl] or DS.RANK_RECOGNITION[4]
+        local lang = DS.GetLang()
+        local titles = DS.Infamy and DS.Infamy.GetPlayerTitles and DS.Infamy.GetPlayerTitles(DS.player.name) or {}
 
-    if not DS.IsProspect() then
-        local b1 = track(DS.UI.CreateButton(c, DS.T("Pruebas de Élite (Reaper)", "Elite Trials (Reaper)"), 185, 24,
-            showReaper and "gold" or "ghost", function() subState.overviewMode = "REAPER"; DS.MainFrame.Refresh() end))
-        b1:SetPoint("TOPLEFT", 0, y)
-        local b2 = track(DS.UI.CreateButton(c, DS.T("Iniciación (Slayer)", "Initiation (Slayer)"), 155, 24,
-            (not showReaper) and "crimson" or "ghost", function() subState.overviewMode = "PROSPECT"; DS.MainFrame.Refresh() end))
-        b2:SetPoint("LEFT", b1, "RIGHT", 8, 0)
-        y = y - 32
+        -- 1. Rank & Privileges Prestige Card
+        local pCard = track(DS.UI.CreateCard(c, 632, 118, DS.IsGM() and DS.COLORS.GOLD or DS.COLORS.CRIMSON_BORDER))
+        pCard:SetPoint("TOPLEFT", 0, y)
+        pCard._isExecutiveOverview = true
+
+        local pHead = DS.UI.CreateLabel(pCard,
+            string.format("|c%s%s|r  ·  %s", rInfo.hex, rInfo.name, recog.epithet[lang] or ""),
+            13, DS.COLORS.GOLD_BRIGHT, "LEFT")
+        pHead:SetPoint("TOPLEFT", 14, -12)
+
+        local titleLine = (#titles > 0)
+            and (DS.T("Títulos activos: ", "Active titles: ") .. "|cFFC49B3E" .. table.concat(titles, " · ") .. "|r")
+            or  DS.T("Sin trono activo aún — compite en el Salón de la Infamia", "No active throne yet — compete in the Hall of Infamy")
+        local tLbl = DS.UI.CreateLabel(pCard, titleLine, 10, DS.COLORS.BONE, "LEFT")
+        tLbl:SetPoint("TOPLEFT", 14, -34)
+
+        local perkLbl = DS.UI.CreateLabel(pCard, recog.perks[lang] or "", 10, DS.COLORS.STEEL_DIM, "LEFT")
+        perkLbl:SetWidth(600)
+        perkLbl:SetPoint("TOPLEFT", 14, -54)
+
+        local trLine = DS.T("Tesorero Oficial (Correo): ", "Official Mail Treasurer: ") .. "|cFFC49B3E" .. ((DS.db.config and DS.db.config.treasurer) or "Indulgencio Diezmos") .. "|r"
+        local trLbl = DS.UI.CreateLabel(pCard, trLine, 10, DS.COLORS.BONE, "LEFT")
+        trLbl:SetPoint("BOTTOMLEFT", 14, 12)
+        y = y - 128
+
+        -- 2. Live Syndicate Pulse (4 compact status cards)
+        local onlineCnt, activeBnt, prospectCnt, pendingCmd = 0, 0, 0, 0
+        for _, m in pairs(DS.db.members or {}) do if m.online then onlineCnt = onlineCnt + 1 end end
+        for i = 1, #(DS.db.bounties or {}) do if DS.db.bounties[i].status == "ACTIVE" then activeBnt = activeBnt + 1 end end
+        for _ in pairs(DS.db.prospectQueue or {}) do prospectCnt = prospectCnt + 1 end
+        if DS.IsCommand() then
+            for i = 1, #(DS.db.applications or {}) do if not DS.db.applications[i].archived then pendingCmd = pendingCmd + 1 end end
+            if DS.IsGM() then
+                for i = 1, #(DS.db.gmInbox or {}) do if not DS.db.gmInbox[i].archived and DS.db.gmInbox[i].status ~= "RESOLVED" then pendingCmd = pendingCmd + 1 end end
+            end
+        end
+
+        local pulse = {
+            { lbl = DS.T("Conectados", "Online Now"),           val = tostring(onlineCnt),                   col = DS.COLORS.GREEN },
+            { lbl = DS.T("Contratos / Vendettas", "Active Hunts"), val = tostring(activeBnt),                col = DS.COLORS.GOLD_BRIGHT },
+            { lbl = DS.T("Prospects en Cola BG", "Prospects BG"),  val = tostring(prospectCnt),              col = DS.COLORS.BONE },
+            DS.IsCommand()
+                and { lbl = DS.IsGM() and DS.T("Bandeja Mando + GM", "Command + GM") or DS.T("Pendientes Mando", "Command Inbox"), val = tostring(pendingCmd), col = pendingCmd > 0 and DS.COLORS.CRIMSON_BRIGHT or DS.COLORS.STEEL_DIM }
+                or  { lbl = DS.T("Escuadras / Eventos", "Squads / Events"), val = tostring(#(DS.db.squads or {})) .. " / " .. tostring(#(DS.db.events or {})), col = DS.COLORS.GOLD },
+        }
+        for i = 1, 4 do
+            local pc = track(DS.UI.CreateCard(c, 152, 56, DS.COLORS.BORDER))
+            pc:SetPoint("TOPLEFT", (i - 1) * 160, y)
+            local l1 = DS.UI.CreateLabel(pc, pulse[i].lbl, 10, DS.COLORS.STEEL_DIM, "LEFT")
+            l1:SetPoint("TOPLEFT", 10, -8)
+            local l2 = DS.UI.CreateLabel(pc, pulse[i].val, 15, pulse[i].col, "LEFT")
+            l2:SetPoint("BOTTOMLEFT", 10, 8)
+        end
+        y = y - 68
+
+        -- 3. Recent Activity Card (last 3 Blood Ledger entries) + Quick Actions
+        local actCard = track(DS.UI.CreateCard(c, 632, 162, DS.COLORS.BORDER))
+        actCard:SetPoint("TOPLEFT", 0, y)
+        local aTitle = DS.UI.CreateLabel(actCard, DS.T("ACTIVIDAD RECIENTE DEL SINDICATO", "RECENT SYNDICATE ACTIVITY"), 11, DS.COLORS.GOLD, "LEFT")
+        aTitle:SetPoint("TOPLEFT", 14, -10)
+
+        local shown = math.min(3, #(DS.db.bloodLedger or {}))
+        if shown == 0 then
+            local none = DS.UI.CreateLabel(actCard, DS.T("Aún no hay bajas registradas en el Libro de Sangre.", "No open-world kills or falls logged yet."), 11, DS.COLORS.STEEL_DIM, "LEFT")
+            none:SetPoint("TOPLEFT", 14, -36)
+        else
+            for i = 1, shown do
+                local e = DS.db.bloodLedger[i]
+                local zName = DS.Data.GetZoneName(e.mapID, e.zoneText)
+                local line = string.format("[%s]  %s -> %s  ·  %s  (%s)",
+                    DS.L("TYPE_" .. (e.killType or "SOLO")), e.killer or "", e.victim or "", zName, DS.FormatTimeAgo(e.ts))
+                local l = DS.UI.CreateLabel(actCard, line, 10, e.killType == "LOSS" and DS.COLORS.ASH or DS.COLORS.BONE, "LEFT")
+                l:SetPoint("TOPLEFT", 14, -32 - (i - 1) * 22)
+            end
+        end
+
+        -- Quick Action Buttons inside bottom of Activity Card
+        local qa1 = DS.UI.CreateButton(actCard, DS.L("TAB_BOUNTIES"), 144, 26, "crimson", function() activeTab = "BOUNTIES"; DS.MainFrame.Refresh() end)
+        qa1:SetPoint("BOTTOMLEFT", 14, 12)
+        local qa2 = DS.UI.CreateButton(actCard, DS.L("TAB_MAP"), 144, 26, "ghost", function() activeTab = "MAP"; DS.MainFrame.Refresh() end)
+        qa2:SetPoint("LEFT", qa1, "RIGHT", 8, 0)
+        local qa3 = DS.UI.CreateButton(actCard, DS.L("TAB_INFAMY"), 144, 26, "ghost", function() activeTab = "INFAMY"; DS.MainFrame.Refresh() end)
+        qa3:SetPoint("LEFT", qa2, "RIGHT", 8, 0)
+        if DS.IsCommand() then
+            local qa4 = DS.UI.CreateButton(actCard, DS.IsGM() and DS.L("CMD_GM_VAULT") or DS.L("TAB_COMMAND"), 144, 26, "gold", function()
+                activeTab = "COMMAND"
+                if DS.IsGM() then subState.cmdSub = "GM_VAULT" end
+                DS.MainFrame.Refresh()
+            end)
+            qa4:SetPoint("LEFT", qa3, "RIGHT", 8, 0)
+        end
+        return
     end
+
+    -- Slayer / Associate (rankLvl 5..6) -> Elite Trials (Slayer -> Reaper)
+    -- Prospect (rankLvl 7) -> Initiation Trials (Prospect -> Slayer)
+    local showReaper = not DS.IsProspect()
 
     -- Branch Switcher (Combat DPS/Tank vs Healer)
     local br = DS.char.trialBranch or "COMBAT"
@@ -162,7 +253,7 @@ local function RenderOverview(c, track)
 
     -- Trials Card
     local prog = showReaper and DS.Trials.GetReaperProgress() or DS.Trials.GetProspectProgress()
-    local card = track(DS.UI.CreateCard(c, 632, 326, showReaper and DS.COLORS.GOLD or DS.COLORS.CRIMSON_BORDER))
+    local card = track(DS.UI.CreateCard(c, 632, 340, showReaper and DS.COLORS.GOLD or DS.COLORS.CRIMSON_BORDER))
     card:SetPoint("TOPLEFT", 0, y)
 
     local tTitle = DS.UI.CreateLabel(card, showReaper and DS.L("TRIAL_REAPER_TITLE") or DS.L("TRIAL_PROSPECT_TITLE"),
@@ -192,7 +283,7 @@ local function RenderOverview(c, track)
         local r = prog.reqs[i]
         local rLbl = DS.UI.CreateLabel(card, r.label, 11, r.done and DS.COLORS.GREEN or DS.COLORS.BONE, "LEFT")
         rLbl:SetPoint("TOPLEFT", 14, innerY)
-        local bar = DS.UI.CreateProgressBar(card, 604, 15, r.done and DS.COLORS.GREEN or (showReaper and DS.COLORS.GOLD or DS.COLORS.CRIMSON_BORDER))
+        local bar = DS.UI.CreateProgressBar(card, 604, 15, r.done and DS.COLORS.GREEN or (showReaper and DS.COLORS.GOLD or DS.COLORS.CRIMSON))
         bar:SetPoint("TOPLEFT", 14, innerY - 16)
         bar:SetProgress(r.cur, r.goal)
         innerY = innerY - 40
@@ -1200,7 +1291,8 @@ function DS.MainFrame.Refresh()
             local tab = MEMBER_TABS[i]
             if not tab.commandOnly or DS.IsCommand() then
                 local locked = DS.IsProspect() and not tab.prospectAllowed
-                local lbl = (locked and "[X] " or "") .. DS.L(tab.label)
+                local baseLbl = (tab.id == "OVERVIEW" and DS.IsReaperOrHigher()) and DS.T("Resumen", "Overview") or DS.L(tab.label)
+                local lbl = (locked and "[X] " or "") .. baseLbl
                 local style = (activeTab == tab.id) and "crimson" or "ghost"
                 local btn = sTrack(DS.UI.CreateButton(f.sidebar, lbl, 180, 28, style, function()
                     if locked then
