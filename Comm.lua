@@ -182,6 +182,8 @@ DS.Comm.Register("AUD_REQ", function(fields, sender, channel)
     })
 end)
 
+DS.Comm.lastAuditAt = 0
+
 DS.Comm.Register("AUD_ACK", function(fields, sender, channel)
     if not DS.db then return end
     local ver = fields[1] or ""
@@ -197,6 +199,7 @@ DS.Comm.Register("AUD_ACK", function(fields, sender, channel)
         rec.version = ver
         rec.online = true
         rec.lastSeen = DS.Now()
+        rec.lastAuditAck = DS.Now()
         rec.inInstance = inst ~= "none"
         rec.layerID = layer > 0 and layer or rec.layerID
         if mapID > 0 and DS.CanSeeOnMap(DS.player.rankLvl, rec.rankLvl) then
@@ -208,7 +211,15 @@ end)
 
 function DS.Comm.RequestAudit()
     if not DS.IsCommand() then return false end
-    return DS.Comm.SendGuild("AUD_REQ", { DS.VERSION }, 5)
+    DS.Comm.lastAuditAt = DS.Now()
+    if DS.RequestGuildRoster then DS.RequestGuildRoster() end
+    if DS.db and DS.db.members and DS.db.members[DS.player.name] then
+        DS.db.members[DS.player.name].version = DS.VERSION
+        DS.db.members[DS.player.name].lastAuditAck = DS.Comm.lastAuditAt
+    end
+    local ok = DS.Comm.SendGuild("AUD_REQ", { DS.VERSION }, 5)
+    DS.FireCallback("AUDIT_UPDATED", DS.player.name)
+    return ok
 end
 
 -- Event frame registration

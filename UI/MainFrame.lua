@@ -15,7 +15,7 @@ local subState = {
     mapPage = 1, mapSort = "ZONE", mapSearch = "", mapLegendOpen = false,
     rankPage = 1,
     infamyPage = 1, infamyCat = "ALL",
-    cmdSub = "INBOX", cmdPage = 1, gmFolder = "ACTIVE", gmCat = "ALL",
+    cmdSub = "INBOX", cmdPage = 1, auditFilter = "ALL", gmFolder = "ACTIVE", gmCat = "ALL",
     publicTab = "HIRE",
     showGuide = false,
 }
@@ -1014,7 +1014,9 @@ local function RenderCommand(c, track)
     for i = 1, #subs do
         local s = subs[i]
         local b = track(DS.UI.CreateButton(c, s.lbl, s.w, 24, subState.cmdSub == s.id and "crimson" or "ghost", function()
-            subState.cmdSub = s.id; subState.cmdPage = 1; DS.MainFrame.Refresh()
+            subState.cmdSub = s.id; subState.cmdPage = 1
+            if s.id == "AUDIT" and DS.RequestGuildRoster then DS.RequestGuildRoster() end
+            DS.MainFrame.Refresh()
         end))
         b:SetPoint("TOPLEFT", sx, y)
         sx = sx + s.w + 6
@@ -1065,33 +1067,110 @@ local function RenderCommand(c, track)
         AddPaginator(c, track, curP, totP, function(p) subState.cmdPage = p; DS.MainFrame.Refresh() end)
 
     elseif subState.cmdSub == "AUDIT" then
-        local ping = track(DS.UI.CreateButton(c, DS.T("Lanzar Auditoría de Addon", "Run Addon Audit Ping"), 200, 26, "crimson", function()
+        DS.DeduplicateMembers()
+        local allList, onlineCnt, issueCnt = {}, 0, 0
+        local lastPing = (DS.Comm and DS.Comm.lastAuditAt) or 0
+
+        local function ClassifyAuditMember(m)
+            local isSelf = DS.IsSamePlayer(m.name, DS.player.name)
+            local ver = isSelf and DS.VERSION or DS.Trim(DS.SafeStr(m.version, ""))
+            local hasVer = (ver ~= "")
+            local cmp = hasVer and DS.CompareVersions(ver, DS.VERSION) or -2
+            local ackTs = isSelf and math.max(lastPing, DS.Now()) or (m.lastAuditAck or 0)
+            local missedPing = (not isSelf) and m.online and (lastPing > 0) and (ackTs < lastPing)
+
+            if m.online then
+                if missedPing then
+                    return "NO_REPLY", DS.T("Sin respuesta (Sin addon)", "No reply (No addon)"), DS.COLORS.CRIMSON_BRIGHT, DS.COLORS.CRIMSON_BRIGHT, true
+                elseif not hasVer then
+                    return "UNAUDITED_ON", DS.T("Sin auditar (Online)", "Not audited (Online)"), DS.COLORS.GOLD, DS.COLORS.GOLD, true
+                elseif cmp == 0 then
+                    return "OK_ON", "v" .. ver .. " · OK", DS.COLORS.GREEN, DS.COLORS.GREEN, false
+                elseif cmp > 0 then
+                    return "NEWER_ON", "v" .. ver .. DS.T(" (Nueva)", " (Newer)"), DS.COLORS.GREEN, DS.COLORS.GREEN, false
+                else
+                    return "OLD_ON", "v" .. ver .. DS.T(" · Vieja", " · Outdated"), DS.COLORS.GOLD_BRIGHT, DS.COLORS.GOLD, true
+                end
+            else
+                if not hasVer then
+                    return "UNAUDITED_OFF", DS.T("Offline · Sin auditar", "Offline · Unaudited"), DS.COLORS.ASH, DS.COLORS.BORDER, true
+                elseif cmp >= 0 then
+                    return "OK_OFF", "Offline · v" .. ver, { 0.36, 0.56, 0.44, 1.0 }, DS.COLORS.BORDER, false
+                else
+                    return "OLD_OFF", "Offline · v" .. ver .. DS.T(" (Vieja)", " (Old)"), { 0.68, 0.54, 0.24, 1.0 }, { 0.36, 0.28, 0.14, 0.85 }, true
+                end
+            end
+        end
+
+        for _, m in pairs(DS.db.members) do
+            local _, _, _, _, isIssue = ClassifyAuditMember(m)
+            if m.online then onlineCnt = onlineCnt + 1 end
+            if isIssue then issueCnt = issueCnt + 1 end
+            allList[#allList + 1] = m
+        end
+
+        local ping = track(DS.UI.CreateButton(c, DS.T("Lanzar Auditoría", "Run Audit Ping"), 148, 26, "crimson", function()
             DS.Comm.RequestAudit()
             DS.Print(DS.T("Auditoría enviada a todos los conectados.", "Audit ping sent to all online members."))
         end))
         ping:SetPoint("TOPLEFT", 0, y)
+
+        local fDefs = {
+            { id = "ALL",    lbl = DS.T("Todos (" .. #allList .. ")", "All (" .. #allList .. ")"),            w = 114 },
+            { id = "ONLINE", lbl = DS.T("Online (" .. onlineCnt .. ")", "Online (" .. onlineCnt .. ")"),       w = 114 },
+            { id = "ISSUES", lbl = DS.T("Alertas (" .. issueCnt .. ")", "Issues (" .. issueCnt .. ")"),        w = 122 },
+        }
+        local fx = 158
+        for i = 1, #fDefs do
+            local fd = fDefs[i]
+            local fb = track(DS.UI.CreateButton(c, fd.lbl, fd.w, 24, subState.auditFilter == fd.id and "gold" or "ghost", function()
+                subState.auditFilter = fd.id; subState.cmdPage = 1; DS.MainFrame.Refresh()
+            end))
+            fb:SetPoint("TOPLEFT", fx, y - 1)
+            fx = fx + fd.w + 6
+        end
         y = y - 36
 
-        DS.DeduplicateMembers()
         local list = {}
-        for _, m in pairs(DS.db.members) do if m.online then list[#list + 1] = m end end
+        for i = 1, #allList do
+            local m = allList[i]
+            local _, _, _, _, isIssue = ClassifyAuditMember(m)
+            local keep = (subState.auditFilter == "ALL")
+                or (subState.auditFilter == "ONLINE" and m.online)
+                or (subState.auditFilter == "ISSUES" and isIssue)
+            if keep then list[#list + 1] = m end
+        end
+
         table.sort(list, function(a, b)
+            if (a.online and true or false) ~= (b.online and true or false) then
+                return a.online and true or false
+            end
             if (a.rankLvl or 7) ~= (b.rankLvl or 7) then return (a.rankLvl or 7) < (b.rankLvl or 7) end
             return (a.name or "") < (b.name or "")
         end)
+
         local pageItems, curP, totP = DS.UI.Paginate(list, subState.cmdPage, 7)
         subState.cmdPage = curP
         for i = 1, #pageItems do
             local m = pageItems[i]
             local rInfo = DS.GetRankInfo(m.rankLvl)
             local rIcon = DS.GetRankIconMarkup(m.rankLvl, 14)
-            local row = track(DS.UI.CreateCard(c, 632, 40, m.version == DS.VERSION and DS.COLORS.GREEN or DS.COLORS.GOLD))
+            local _, statusText, statusCol, borderCol = ClassifyAuditMember(m)
+
+            local row = track(DS.UI.CreatePanel(nil, c, 632, 40,
+                m.online and DS.COLORS.OBSIDIAN_CARD or DS.COLORS.ASH_DARK, borderCol, 1))
             row:SetPoint("TOPLEFT", 0, y)
-            local l = DS.UI.CreateLabel(row, string.format("%s  |c%s%s|r", rIcon, DS.Data.GetClassHex(m.class), m.name), 11, DS.COLORS.BONE, "LEFT")
+
+            local stateTag = m.online and "|cFF3DBD6B[ON]|r" or "|cFF6A6662[OFF]|r"
+            local nameHex = m.online and DS.Data.GetClassHex(m.class) or "FF8A8680"
+            local l = DS.UI.CreateLabel(row, string.format("%s  %s  |c%s%s|r", stateTag, rIcon, nameHex, m.name), 11, DS.COLORS.BONE, "LEFT")
             l:SetPoint("LEFT", 10, 0)
-            local mid = DS.UI.CreateLabel(row, string.format("|c%s[%s]|r", rInfo.hex, rInfo.name), 10, DS.COLORS.STEEL_DIM, "LEFT")
-            mid:SetPoint("LEFT", 268, 0)
-            local r = DS.UI.CreateLabel(row, m.version ~= "" and ("v" .. m.version) or DS.T("Sin respuesta", "No response"), 11, m.version == DS.VERSION and DS.COLORS.GREEN or DS.COLORS.CRIMSON_BRIGHT, "RIGHT")
+
+            local rankHex = m.online and rInfo.hex or "FF726E68"
+            local mid = DS.UI.CreateLabel(row, string.format("|c%s[%s]|r", rankHex, rInfo.name), 10, DS.COLORS.STEEL_DIM, "LEFT")
+            mid:SetPoint("LEFT", 276, 0)
+
+            local r = DS.UI.CreateLabel(row, statusText, 10, statusCol, "RIGHT")
             r:SetPoint("RIGHT", -10, 0)
             y = y - 46
         end

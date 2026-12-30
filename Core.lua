@@ -5,10 +5,28 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.11"
+DS.VERSION = "1.0.12"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
+
+function DS.CompareVersions(vA, vB)
+    local a = DS.Trim(DS.SafeStr(vA, ""))
+    local b = DS.Trim(DS.SafeStr(vB, ""))
+    if a == b then return 0 end
+    if a == "" then return -1 end
+    if b == "" then return 1 end
+    local pa, pb = {}, {}
+    for n in a:gmatch("(%d+)") do pa[#pa + 1] = tonumber(n) or 0 end
+    for n in b:gmatch("(%d+)") do pb[#pb + 1] = tonumber(n) or 0 end
+    local maxLen = math.max(#pa, #pb)
+    for i = 1, maxLen do
+        local na, nb = pa[i] or 0, pb[i] or 0
+        if na < nb then return -1 end
+        if na > nb then return 1 end
+    end
+    return 0
+end
 
 DS.MEDIA = {
     EMBLEM      = "Interface\\AddOns\\DreadSyndicate\\Media\\emblem",
@@ -733,6 +751,7 @@ function DS.RefreshPlayerInfo()
             rec.version = DS.VERSION
             rec.online = true
             rec.lastSeen = DS.Now()
+            rec.lastAuditAck = DS.Now()
             if DS.player.rankLvl <= 5 and DS.char and DS.char.reaper.slayerSince == 0 then
                 DS.char.reaper.slayerSince = DS.Now()
                 rec.slayerSince = DS.char.reaper.slayerSince
@@ -744,6 +763,9 @@ function DS.RefreshPlayerInfo()
 end
 
 function DS.RequestGuildRoster()
+    if _G.SetGuildRosterShowOffline then
+        pcall(_G.SetGuildRosterShowOffline, true)
+    end
     if _G.C_GuildInfo and _G.C_GuildInfo.GuildRoster then
         pcall(_G.C_GuildInfo.GuildRoster)
     elseif _G.GuildRoster then
