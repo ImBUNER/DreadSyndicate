@@ -843,15 +843,21 @@ local function RenderMap(c, track)
 
         local rIcon = DS.GetRankIconMarkup(m.rankLvl, 14)
         local nLbl = DS.UI.CreateLabel(card, string.format("%s  |c%s%s|r", rIcon, DS.Data.GetClassHex(m.class), m.name), 11, DS.COLORS.BONE, "LEFT")
+        nLbl:SetWidth(222)
         nLbl:SetPoint("TOPLEFT", 10, -10)
-        local zLbl = DS.UI.CreateLabel(card, string.format("|c%s[%s]|r  ·  %s (%.1f, %.1f)%s",
-            rInfo.hex, rInfo.name, DS.Data.GetZoneName(m.mapID), m.x or 0, m.y or 0, m.layerID > 0 and (" · L#" .. m.layerID) or ""), 10, DS.COLORS.STEEL_DIM, "LEFT")
-        zLbl:SetPoint("BOTTOMLEFT", 10, 10)
 
-        local mBtn = DS.UI.CreateButton(card, "Map (M)", 64, 22, "ghost", function()
+        local mBtn = DS.UI.CreateButton(card, "Map (M)", 58, 20, "ghost", function()
             DS.Map.FocusLocation(m.mapID, m.x, m.y, m.name, false)
         end)
-        mBtn:SetPoint("RIGHT", -8, 0)
+        mBtn:SetPoint("TOPRIGHT", -8, -8)
+
+        local hasCoords = ((m.x or 0) > 0) or ((m.y or 0) > 0)
+        local coordStr = hasCoords and string.format(" (%.1f, %.1f)", m.x or 0, m.y or 0) or ""
+        local layerStr = (m.layerID and m.layerID > 0) and (" · L#" .. m.layerID) or ""
+        local zLbl = DS.UI.CreateLabel(card, string.format("|c%s[%s]|r · %s%s%s",
+            rInfo.hex, rInfo.name, DS.Data.GetZoneName(m.mapID), coordStr, layerStr), 10, DS.COLORS.STEEL_DIM, "LEFT")
+        zLbl:SetWidth(290)
+        zLbl:SetPoint("BOTTOMLEFT", 10, 9)
     end
 
     AddPaginator(c, track, curP, totP, function(p) subState.mapPage = p; DS.MainFrame.Refresh() end)

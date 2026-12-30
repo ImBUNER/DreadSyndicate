@@ -208,9 +208,14 @@ function DS.Data.GetCurrentPlayerLocation()
         if m and not DS.IsSecret(m) then
             mapID = m
             if _G.C_Map.GetPlayerMapPosition then
-                local pos = _G.C_Map.GetPlayerMapPosition(mapID, "player")
-                if pos and pos.GetXY then
-                    local px, py = pos:GetXY()
+                local okPos, pos = pcall(_G.C_Map.GetPlayerMapPosition, mapID, "player")
+                if okPos and pos then
+                    local px, py
+                    if pos.GetXY then
+                        px, py = pos:GetXY()
+                    else
+                        px, py = pos.x, pos.y
+                    end
                     if px and py and not DS.IsSecret(px) and not DS.IsSecret(py) then
                         x = math.floor(px * 1000 + 0.5) / 10
                         y = math.floor(py * 1000 + 0.5) / 10
