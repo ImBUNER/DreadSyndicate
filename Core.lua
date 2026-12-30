@@ -5,7 +5,7 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.17"
+DS.VERSION = "1.0.18"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
@@ -132,37 +132,77 @@ function DS.Trim(s)
 end
 
 -- WoW Forever supports First + Surname (spaces inside names, e.g. "Discarded Namtar").
--- Strip only "-RealmName" suffix if present, never split on whitespace.
+-- Strip only "-RealmName" or " (*)" suffix if present, never split on whitespace.
 function DS.NormalizeName(name)
     local s = DS.Trim(DS.SafeStr(name, ""))
     if s == "" then return "" end
+    s = s:gsub("%s*%(%*%)$", "")
     s = s:gsub("%-[^%-]+$", "")
     return DS.Trim(s)
 end
 
--- WoW Forever 16001: UnitNameUnmodified returns "First Last",
--- and UnitName(unit) returns (firstName, surname) separately!
+-- WoW Forever 16001:
+--  * GetUnitName(unit, false) returns "First Surname" directly
+--  * UnitFullName(unit) and UnitName(unit) return (firstName, surname) as 2 values!
+--  * UnitNameUnmodified(unit) often returns ONLY firstName as 1st return (never return early on 1-word!).
+local function JoinFirstAndSurname(first, second)
+    if not first or DS.IsSecret(first) then return "" end
+    local f = DS.NormalizeName(first)
+    local s = (second and not DS.IsSecret(second)) and DS.NormalizeName(second) or ""
+    if f ~= "" and s ~= "" and not f:find(" ", 1, true) then
+        local sep = (_G.CHARACTERNAME_SURNAME_SEPARATOR and not DS.IsSecret(_G.CHARACTERNAME_SURNAME_SEPARATOR))
+            and DS.SafeStr(_G.CHARACTERNAME_SURNAME_SEPARATOR, " ") or " "
+        if sep == "" then sep = " " end
+        return f .. sep .. s
+    end
+    return f
+end
+
 function DS.GetUnitFullName(unit)
     if not unit then return "" end
-    if _G.UnitNameUnmodified then
-        local ok, raw = pcall(_G.UnitNameUnmodified, unit)
+    local fallbackSingle = ""
+
+    -- 1. GetUnitName(unit, false) returns "First Surname" on WoW Forever
+    if _G.GetUnitName then
+        local ok, raw = pcall(_G.GetUnitName, unit, false)
         if ok and raw and not DS.IsSecret(raw) then
             local clean = DS.NormalizeName(raw)
-            if clean ~= "" then return clean end
+            if clean:find(" ", 1, true) then return clean end
+            if clean ~= "" and fallbackSingle == "" then fallbackSingle = clean end
         end
     end
+
+    -- 2. UnitFullName(unit) returns (firstName, surname) on WoW Forever
+    if _G.UnitFullName then
+        local ok, first, second = pcall(_G.UnitFullName, unit)
+        if ok then
+            local joined = JoinFirstAndSurname(first, second)
+            if joined:find(" ", 1, true) then return joined end
+            if joined ~= "" and fallbackSingle == "" then fallbackSingle = joined end
+        end
+    end
+
+    -- 3. UnitName(unit) returns (firstName, surname) on WoW Forever
     if _G.UnitName then
         local ok, first, second = pcall(_G.UnitName, unit)
-        if ok and first and not DS.IsSecret(first) then
-            local f = DS.NormalizeName(first)
-            local s = (second and not DS.IsSecret(second)) and DS.NormalizeName(second) or ""
-            if f ~= "" and s ~= "" and not f:find(" ", 1, true) then
-                return f .. " " .. s
-            end
-            return f
+        if ok then
+            local joined = JoinFirstAndSurname(first, second)
+            if joined:find(" ", 1, true) then return joined end
+            if joined ~= "" and fallbackSingle == "" then fallbackSingle = joined end
         end
     end
-    return ""
+
+    -- 4. UnitNameUnmodified(unit) fallback (checking both returns)
+    if _G.UnitNameUnmodified then
+        local ok, first, second = pcall(_G.UnitNameUnmodified, unit)
+        if ok then
+            local joined = JoinFirstAndSurname(first, second)
+            if joined:find(" ", 1, true) then return joined end
+            if joined ~= "" and fallbackSingle == "" then fallbackSingle = joined end
+        end
+    end
+
+    return fallbackSingle
 end
 
 function DS.IsSamePlayer(a, b)
