@@ -16,8 +16,10 @@ local tickAccum = 0
 
 function DS.Map.BroadcastPosition()
     if not DS.IsMember() or not DS.db then return end
-    local mapID, x, y = DS.Data.GetCurrentPlayerLocation()
-    if mapID <= 0 then return end
+    local mapID, x, y, zoneText, instanceType = DS.Data.GetCurrentPlayerLocation()
+    zoneText = DS.Trim(DS.SafeStr(zoneText, ""))
+    instanceType = DS.SafeStr(instanceType, "none")
+    if mapID <= 0 and zoneText == "" then return end
     local inCombat = _G.InCombatLockdown and DS.SafeBool(_G.InCombatLockdown(), false) or false
 
     -- Purge any stale first-name-only key matching our full name
@@ -27,7 +29,7 @@ function DS.Map.BroadcastPosition()
         end
     end
 
-    -- Store own position locally
+    -- Store own position locally (including inside dungeons/raids/BGs!)
     DS.Map.liveCoords[DS.player.name] = {
         name = DS.player.name,
         rankLvl = DS.player.rankLvl,
@@ -37,6 +39,8 @@ function DS.Map.BroadcastPosition()
         y = y,
         layerID = DS.player.layerID or 0,
         inCombat = inCombat,
+        zoneText = zoneText,
+        instanceType = instanceType,
         ts = DS.Now(),
     }
 
@@ -48,6 +52,8 @@ function DS.Map.BroadcastPosition()
         tostring(y),
         tostring(DS.player.layerID or 0),
         inCombat and "1" or "0",
+        zoneText,
+        instanceType,
     }, 12)
 end
 
@@ -68,6 +74,8 @@ DS.Comm.Register("POS", function(fields, sender)
         y = tonumber(fields[5]) or 0,
         layerID = tonumber(fields[6]) or 0,
         inCombat = (fields[7] == "1"),
+        zoneText = DS.Trim(DS.SafeStr(fields[8], "")),
+        instanceType = DS.SafeStr(fields[9], "none"),
         ts = DS.Now(),
     }
     -- Purge any stale first-name-only key matching this full-name sender
@@ -80,6 +88,7 @@ DS.Comm.Register("POS", function(fields, sender)
     local rec = DS.EnsureMemberRecord(sender, entry.class, nil, senderRank)
     if rec then
         rec.zoneID = entry.mapID
+        if entry.zoneText ~= "" then rec.zoneName = entry.zoneText end
         rec.layerID = entry.layerID > 0 and entry.layerID or rec.layerID
         rec.online = true
         rec.lastSeen = entry.ts
@@ -222,11 +231,12 @@ function DS.Map.RefreshWorldMapPins()
     local idx = 0
     local now = DS.Now()
 
-    -- Draw top-down visible guildmates on this zone map
+    -- Draw top-down visible guildmates on this zone map (open world only)
     local visible = DS.Map.GetVisibleDeployment()
     for i = 1, #visible do
         local m = visible[i]
-        if m.mapID == curMap and m.x > 0 and m.y > 0 then
+        local isOpenWorld = (not m.instanceType or m.instanceType == "" or m.instanceType == "none")
+        if isOpenWorld and m.mapID == curMap and m.x > 0 and m.y > 0 then
             idx = idx + 1
             local pin = AcquirePin(canvas, idx)
             local rInfo = DS.GetRankInfo(m.rankLvl)
@@ -238,7 +248,7 @@ function DS.Map.RefreshWorldMapPins()
             local titleStr = (#titles > 0) and (" · " .. titles[1]) or ""
             pin.tipTitle = m.name .. " (" .. rInfo.name .. ")"
             pin.tipSub = string.format("%s (%.1f, %.1f)%s%s",
-                DS.Data.GetZoneName(m.mapID), m.x, m.y,
+                DS.Data.GetZoneName(m.mapID, m.zoneText), m.x, m.y,
                 m.layerID > 0 and (" · Layer #" .. m.layerID) or "",
                 titleStr
             )
@@ -285,6 +295,10 @@ mapFrame:SetScript("OnUpdate", function(_, elapsed)
         DS.Map.BroadcastPosition()
         DS.Map.RefreshWorldMapPins()
     end
+end)
+
+DS.RegisterCallback("ENTERING_WORLD", function()
+    DS.Map.BroadcastPosition()
 end)
 
 DS.RegisterCallback("CORE_LOGIN", function()

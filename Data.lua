@@ -198,16 +198,46 @@ function DS.Data.FormatUnitMeta(level, classFile, raceFile)
     return table.concat(parts, " · ")
 end
 
+function DS.Data.GetInstanceTag(instanceType)
+    local t = DS.SafeStr(instanceType, "none"):lower()
+    local es = (DS.GetLang() == "ES")
+    if t == "party" then return es and "Mazmorra" or "Dungeon" end
+    if t == "raid"  then return es and "Banda"    or "Raid" end
+    if t == "pvp"   then return "BG" end
+    if t == "arena" then return "Arena" end
+    if t == "scenario" then return es and "Instancia" or "Instance" end
+    return ""
+end
+
 function DS.Data.GetCurrentPlayerLocation()
     local mapID = 0
     local x, y = 0, 0
     local zoneText = ""
+    local instanceType = "none"
+
+    if _G.IsInInstance then
+        local okInst, inInst, iType = pcall(_G.IsInInstance)
+        if okInst and DS.SafeBool(inInst, false) then
+            local cleanType = DS.SafeStr(iType, "none"):lower()
+            if cleanType ~= "" then instanceType = cleanType end
+        end
+    end
+
+    if instanceType ~= "none" and _G.GetInstanceInfo then
+        local okInfo, instName, iType = pcall(_G.GetInstanceInfo)
+        if okInfo then
+            local n = DS.Trim(DS.SafeStr(instName, ""))
+            if n ~= "" then zoneText = n end
+            local ct = DS.SafeStr(iType, ""):lower()
+            if ct ~= "" and ct ~= "none" then instanceType = ct end
+        end
+    end
 
     if _G.C_Map and _G.C_Map.GetBestMapForUnit then
         local m = _G.C_Map.GetBestMapForUnit("player")
         if m and not DS.IsSecret(m) then
             mapID = m
-            if _G.C_Map.GetPlayerMapPosition then
+            if instanceType == "none" and _G.C_Map.GetPlayerMapPosition then
                 local okPos, pos = pcall(_G.C_Map.GetPlayerMapPosition, mapID, "player")
                 if okPos and pos then
                     local px, py
@@ -225,11 +255,14 @@ function DS.Data.GetCurrentPlayerLocation()
         end
     end
 
-    if _G.GetRealZoneText then
-        zoneText = DS.SafeStr(_G.GetRealZoneText(), "")
+    if zoneText == "" and _G.GetRealZoneText then
+        zoneText = DS.Trim(DS.SafeStr(_G.GetRealZoneText(), ""))
+    end
+    if zoneText == "" and _G.GetZoneText then
+        zoneText = DS.Trim(DS.SafeStr(_G.GetZoneText(), ""))
     end
     if mapID == 0 and zoneText ~= "" then
         mapID = DS.Data.ZONE_BY_NAME[zoneText:lower()] or 0
     end
-    return mapID, x, y, zoneText
+    return mapID, x, y, zoneText, instanceType
 end

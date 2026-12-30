@@ -810,12 +810,18 @@ local function RenderMap(c, track)
     end
 
     DS.DeduplicateMembers()
+    if DS.IsMember() and DS.Map.liveCoords and not DS.Map.liveCoords[DS.player.name] then
+        DS.Map.BroadcastPosition()
+    end
     local vis = DS.Map.GetVisibleDeployment()
     local q = DS.Trim(subState.mapSearch):lower()
     local list = {}
     for i = 1, #vis do
         local m = vis[i]
-        if q == "" or m.name:lower():find(q, 1, true) or DS.Data.ZoneMatchesSearch(m.mapID, "", q) then
+        local instTag = DS.Data.GetInstanceTag(m.instanceType):lower()
+        if q == "" or m.name:lower():find(q, 1, true)
+            or DS.Data.ZoneMatchesSearch(m.mapID, m.zoneText or "", q)
+            or (instTag ~= "" and instTag:find(q, 1, true)) then
             list[#list + 1] = m
         end
     end
@@ -824,7 +830,7 @@ local function RenderMap(c, track)
             if a.rankLvl ~= b.rankLvl then return a.rankLvl < b.rankLvl end
             return a.name < b.name
         else
-            local za, zb = DS.Data.GetZoneName(a.mapID), DS.Data.GetZoneName(b.mapID)
+            local za, zb = DS.Data.GetZoneName(a.mapID, a.zoneText), DS.Data.GetZoneName(b.mapID, b.zoneText)
             if za ~= zb then return za < zb end
             return a.rankLvl < b.rankLvl
         end
@@ -838,24 +844,34 @@ local function RenderMap(c, track)
         local col = (idx - 1) % 2
         local row = math.floor((idx - 1) / 2)
         local rInfo = DS.GetRankInfo(m.rankLvl)
+        local isInstanced = (m.instanceType and m.instanceType ~= "" and m.instanceType ~= "none")
+        local canFocusMap = (not isInstanced) and ((m.mapID or 0) > 0)
         local card = track(DS.UI.CreateCard(c, 310, 62, m.inCombat and DS.COLORS.CRIMSON_BRIGHT or DS.COLORS.BORDER))
         card:SetPoint("TOPLEFT", col * 322, y - row * 68)
 
         local rIcon = DS.GetRankIconMarkup(m.rankLvl, 14)
         local nLbl = DS.UI.CreateLabel(card, string.format("%s  |c%s%s|r", rIcon, DS.Data.GetClassHex(m.class), m.name), 11, DS.COLORS.BONE, "LEFT")
-        nLbl:SetWidth(222)
+        nLbl:SetWidth(214)
         nLbl:SetPoint("TOPLEFT", 10, -10)
 
-        local mBtn = DS.UI.CreateButton(card, "Map (M)", 58, 20, "ghost", function()
-            DS.Map.FocusLocation(m.mapID, m.x, m.y, m.name, false)
-        end)
-        mBtn:SetPoint("TOPRIGHT", -8, -8)
+        if canFocusMap then
+            local mBtn = DS.UI.CreateButton(card, "Map (M)", 58, 20, "ghost", function()
+                DS.Map.FocusLocation(m.mapID, m.x, m.y, m.name, false)
+            end)
+            mBtn:SetPoint("TOPRIGHT", -8, -8)
+        else
+            local tag = DS.Data.GetInstanceTag(m.instanceType)
+            if tag == "" then tag = DS.T("Instancia", "Instance") end
+            local iLbl = DS.UI.CreateLabel(card, "[" .. tag .. "]", 10, DS.COLORS.PURPLE, "RIGHT")
+            iLbl:SetPoint("TOPRIGHT", -10, -11)
+        end
 
-        local hasCoords = ((m.x or 0) > 0) or ((m.y or 0) > 0)
+        local hasCoords = canFocusMap and (((m.x or 0) > 0) or ((m.y or 0) > 0))
         local coordStr = hasCoords and string.format(" (%.1f, %.1f)", m.x or 0, m.y or 0) or ""
-        local layerStr = (m.layerID and m.layerID > 0) and (" · L#" .. m.layerID) or ""
+        local layerStr = (canFocusMap and m.layerID and m.layerID > 0) and (" · L#" .. m.layerID) or ""
+        local zoneDisplay = DS.Data.GetZoneName(m.mapID, m.zoneText)
         local zLbl = DS.UI.CreateLabel(card, string.format("|c%s[%s]|r · %s%s%s",
-            rInfo.hex, rInfo.name, DS.Data.GetZoneName(m.mapID), coordStr, layerStr), 10, DS.COLORS.STEEL_DIM, "LEFT")
+            rInfo.hex, rInfo.name, zoneDisplay, coordStr, layerStr), 10, DS.COLORS.STEEL_DIM, "LEFT")
         zLbl:SetWidth(290)
         zLbl:SetPoint("BOTTOMLEFT", 10, 9)
     end
