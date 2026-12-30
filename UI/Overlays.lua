@@ -222,8 +222,8 @@ end
 local function BuildKillBanner()
     if killBannerFrame then return killBannerFrame end
     local f = _G.CreateFrame("Button", "DreadSyndicateKillBanner", _G.UIParent, "BackdropTemplate")
-    f:SetSize(380, 74)
-    f:SetPoint("TOP", _G.UIParent, "TOP", 0, -140)
+    f:SetSize(410, 74)
+    f:SetPoint("TOP", _G.UIParent, "TOP", 0, -78)
     f:SetFrameStrata("HIGH")
     f:Hide()
 
@@ -262,9 +262,11 @@ local function BuildKillBanner()
     f.badgeRight:SetPoint("TOPRIGHT", -12, -10)
 
     f.line2 = DS.UI.CreateLabel(f, "", 11, DS.COLORS.BONE, "LEFT")
+    f.line2:SetWidth(336)
     f.line2:SetPoint("TOPLEFT", f.line1, "BOTTOMLEFT", 0, -4)
 
     f.line3 = DS.UI.CreateLabel(f, "", 10, DS.COLORS.GOLD, "LEFT")
+    f.line3:SetWidth(336)
     f.line3:SetPoint("TOPLEFT", f.line2, "BOTTOMLEFT", 0, -4)
 
     f:SetScript("OnClick", function(self)
@@ -285,6 +287,15 @@ function DS.Overlays.ShowKillBanner(entry, isFall)
     f._x = entry.x or 50
     f._y = entry.y or 50
     f._isFall = isFall and true or false
+
+    -- Avoid overlapping Blizzard StaticPopup1 (Release Spirit / Resurrect / Ready Check)
+    local popupShown = (_G.StaticPopup1 and _G.StaticPopup1.IsShown and _G.StaticPopup1:IsShown()) or isFall
+    f:ClearAllPoints()
+    if popupShown then
+        f:SetPoint("TOP", _G.UIParent, "TOP", 0, -252)
+    else
+        f:SetPoint("TOP", _G.UIParent, "TOP", 0, -78)
+    end
 
     local zoneName = DS.Data.GetZoneName(entry.mapID, entry.zoneText)
     local coords = (entry.x and entry.x > 0) and string.format(" (%.1f, %.1f)", entry.x, entry.y) or ""
@@ -357,7 +368,7 @@ end
 local function BuildBroadcastBanner()
     if broadcastBannerFrame then return broadcastBannerFrame end
     local f = DS.UI.CreatePanel("DreadSyndicateBroadcastBanner", _G.UIParent, 460, 108, DS.COLORS.OBSIDIAN, DS.COLORS.GOLD, 2)
-    f:SetPoint("TOP", _G.UIParent, "TOP", 0, -230)
+    f:SetPoint("TOP", _G.UIParent, "TOP", 0, -265)
     f:SetFrameStrata("DIALOG")
     f:Hide()
 

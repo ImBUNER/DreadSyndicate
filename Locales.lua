@@ -126,7 +126,7 @@ DS.LOCALES = {
     KILL_5 = { ES = "¡PENTAKILL!",           EN = "PENTA KILL!" },
     ALLY_SLAIN = { ES = "HERMANO CAÍDO",     EN = "ALLY SLAIN" },
     VENDETTA_48H = { ES = "VENDETTA · 48H",  EN = "VENDETTA · 48H" },
-    CLICK_MAP_HINT = { ES = "Clic para marcar en el Mapa (M)", EN = "Click to pin on World Map (M)" },
+    CLICK_MAP_HINT = { ES = "Clic -> Mapa (M)", EN = "Click -> Map (M)" },
     COMBAT_MAP_QUEUED = { ES = "Pin guardado: el mapa se abrirá al salir de combate.", EN = "Pin queued: World Map will open when combat ends." },
     TYPE_SOLO     = { ES = "SOLO",     EN = "SOLO" },
     TYPE_SQUAD    = { ES = "ESCUADRA", EN = "SQUAD" },
