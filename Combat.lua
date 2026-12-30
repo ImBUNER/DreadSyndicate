@@ -72,10 +72,15 @@ function DS.Combat.InspectUnit(unit, markEngaged)
     local name = DS.GetUnitFullName(unit)
     if name == "" or DS.IsSamePlayer(name, DS.player.name) then return nil end
 
-    local _, classFile = _G.UnitClass and _G.UnitClass(unit) or nil, nil
-    classFile = DS.SafeStr(classFile, "WARRIOR")
-    local _, raceFile = _G.UnitRace and _G.UnitRace(unit) or nil, nil
-    raceFile = DS.SafeStr(raceFile, "")
+    local classFile, raceFile = "", ""
+    if _G.UnitClass then
+        local _, c = _G.UnitClass(unit)
+        classFile = DS.SafeStr(c, "")
+    end
+    if _G.UnitRace then
+        local _, r = _G.UnitRace(unit)
+        raceFile = DS.SafeStr(r, "")
+    end
     local level = _G.UnitLevel and DS.SafeNum(_G.UnitLevel(unit), 0) or 0
     if level < 0 then level = 60 end -- Skull/boss-level enemy player
     local guid = _G.UnitGUID and DS.SafeStr(_G.UnitGUID(unit), "") or ""
@@ -163,7 +168,7 @@ function DS.Combat.RecordOpenWorldKill(victimInfo, forcedType)
     end
     recentKillDedupe[vName] = now
 
-    local vClass = DS.SafeStr(victimInfo.class, "WARRIOR")
+    local vClass = DS.SafeStr(victimInfo.class, "")
     local vLevel = DS.SafeNum(victimInfo.level, DS.player.level)
     local mapID, x, y, zoneText = DS.Data.GetCurrentPlayerLocation()
     local groupMode, groupSize = DS.Combat.GetGroupMode()
@@ -336,7 +341,7 @@ function DS.Combat.RecordOpenWorldDeath(attackerInfo)
         id = DS.GenID("FALL"),
         ts = now,
         killer = attackerInfo.name,
-        killerClass = attackerInfo.class or "WARRIOR",
+        killerClass = attackerInfo.class or "",
         killerRace = attackerInfo.race or "",
         killerLevel = attackerInfo.level or 60,
         victim = DS.player.name,
@@ -369,7 +374,7 @@ function DS.Combat.RecordOpenWorldDeath(attackerInfo)
         DS.player.name,
         tostring(DS.player.rankLvl),
         attackerInfo.name,
-        attackerInfo.class or "WARRIOR",
+        attackerInfo.class or "",
         tostring(attackerInfo.level or 60),
         tostring(mapID),
         tostring(x),
@@ -407,7 +412,8 @@ DS.Comm.Register("KILL", function(fields, sender)
         killer = killerName,
         killerRank = tonumber(fields[2]) or 5,
         victim = victimName,
-        victimClass = fields[4] or "WARRIOR",
+        victimClass = fields[4] or "",
+        victimRace = fields[13] or "",
         victimLevel = tonumber(fields[5]) or 60,
         killType = fields[6] or "SOLO",
         streak = tonumber(fields[7]) or 1,
@@ -462,7 +468,8 @@ DS.Comm.Register("FALL", function(fields, sender)
         victim = victimName,
         victimRank = tonumber(fields[2]) or 5,
         killer = killerName,
-        killerClass = fields[4] or "WARRIOR",
+        killerClass = fields[4] or "",
+        killerRace = fields[10] or "",
         killerLevel = tonumber(fields[5]) or 60,
         killType = "LOSS",
         pts = 0,
@@ -608,7 +615,13 @@ combatFrame:SetScript("OnEvent", function(_, event, arg1)
         local vName = msg:match("^(.+) dies,") or msg:match("^(.+) muere,")
         if vName then
             vName = DS.NormalizeName(vName)
-            local cached = recentEnemies[vName] or { name = vName, class = "WARRIOR", level = DS.player.level }
+            local cached = recentEnemies[vName]
+            if not cached then
+                for k, info in pairs(recentEnemies) do
+                    if DS.IsSamePlayer(k, vName) then cached = info; break end
+                end
+            end
+            cached = cached or { name = vName, class = "", race = "", level = DS.player.level }
             DS.Combat.RecordOpenWorldKill(cached)
         end
     elseif event == "PLAYER_DEAD" then

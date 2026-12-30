@@ -245,7 +245,12 @@ end
 
 DS.Comm.Register("AUD_REQ", function(fields, sender, channel)
     if not DS.IsMember() then return end
-    local inInst, instType = _G.IsInInstance and _G.IsInInstance() or false, "none"
+    local inInst, instType = false, "none"
+    if _G.IsInInstance then
+        local a, b = _G.IsInInstance()
+        inInst = DS.SafeBool(a, false)
+        instType = DS.SafeStr(b, "none")
+    end
     local mapID, x, y = DS.Data.GetCurrentPlayerLocation()
     local oathFlag = (DS.char and DS.char.oathSigned) and "1" or "0"
     DS.Comm.SendGuild("AUD_ACK", {

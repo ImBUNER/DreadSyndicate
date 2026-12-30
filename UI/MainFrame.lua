@@ -429,11 +429,18 @@ local function RenderBounties(c, track)
             DS.Print(DS.T("Selecciona un jugador enemigo (Alianza) en target para marcar Vendetta manual.", "Target an enemy (Alliance) player to place a manual Vendetta."))
             return
         end
-        local _, tClass = _G.UnitClass and _G.UnitClass("target") or nil, nil
-        local _, tRace = _G.UnitRace and _G.UnitRace("target") or nil, nil
+        local tClass, tRace = "", ""
+        if _G.UnitClass then
+            local _, c = _G.UnitClass("target")
+            tClass = DS.SafeStr(c, "")
+        end
+        if _G.UnitRace then
+            local _, r = _G.UnitRace("target")
+            tRace = DS.SafeStr(r, "")
+        end
         local tLvl = _G.UnitLevel and DS.SafeNum(_G.UnitLevel("target"), 60) or 60
         if tLvl < 0 then tLvl = 60 end
-        DS.Bounties.PublishManualVendetta(target, DS.SafeStr(tClass, "WARRIOR"), 0, "Manual", tLvl, DS.SafeStr(tRace, ""))
+        DS.Bounties.PublishManualVendetta(target, tClass, 0, "Manual", tLvl, tRace)
         subState.bountyFilter = "VENDETTA"
         DS.MainFrame.Refresh()
     end))
