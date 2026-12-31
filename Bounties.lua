@@ -367,6 +367,56 @@ function DS.Bounties.Claim(bountyId)
     return true
 end
 
+function DS.Bounties.Unclaim(bountyId)
+    if not DS.db then return false end
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b.id == bountyId and b.hunters then
+            for j = #b.hunters, 1, -1 do
+                if DS.IsSamePlayer(b.hunters[j].name, DS.player.name) then
+                    table.remove(b.hunters, j)
+                    DS.Comm.SendGuild("BNT_UCL", { b.id, DS.player.name })
+                    DS.FireCallback("BOUNTIES_UPDATED")
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+function DS.Bounties.CancelOrDelete(bountyId)
+    if not DS.IsCommand() or not DS.db then return false end
+    for i = #DS.db.bounties, 1, -1 do
+        local b = DS.db.bounties[i]
+        if b.id == bountyId then
+            local clientName = DS.NormalizeName(b.client or "")
+            local wasActiveBounty = (b.kind == "BOUNTY" and b.status == "ACTIVE")
+            table.remove(DS.db.bounties, i)
+            DS.Comm.SendGuild("BNT_DEL", { b.id, DS.player.name })
+            if wasActiveBounty and clientName ~= "" and not DS.IsSamePlayer(clientName, DS.player.name) then
+                DS.Comm.SendWhisper(clientName, "BNT_CXL", { b.id, b.reqId or "", b.target or "", DS.player.name })
+            end
+            DS.FireCallback("BOUNTIES_UPDATED")
+            return true
+        end
+    end
+    return false
+end
+
+function DS.Bounties.DeleteClientContract(reqId)
+    if not DS.db or not DS.db.clientContracts then return false end
+    for i = #DS.db.clientContracts, 1, -1 do
+        local c = DS.db.clientContracts[i]
+        if c.reqId == reqId or c.bountyId == reqId then
+            table.remove(DS.db.clientContracts, i)
+            DS.FireCallback("BOUNTIES_UPDATED")
+            return true
+        end
+    end
+    return false
+end
+
 function DS.Bounties.RequestPlanALayer(bountyId)
     for i = 1, #DS.db.bounties do
         local b = DS.db.bounties[i]
@@ -1154,6 +1204,49 @@ DS.Comm.Register("PAY_CL", function(fields, sender)
                 "Payment confirmed by the Syndicate for the contract on " .. (c.target or target) .. "."
             ))
         end
+    end
+end)
+
+DS.Comm.Register("BNT_UCL", function(fields, sender)
+    if not DS.db or DS.IsSamePlayer(sender, DS.player.name) then return end
+    local id, hunter = fields[1], fields[2] or sender
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b.id == id and b.hunters then
+            for j = #b.hunters, 1, -1 do
+                if DS.IsSamePlayer(b.hunters[j].name, hunter) then
+                    table.remove(b.hunters, j)
+                    DS.FireCallback("BOUNTIES_UPDATED")
+                    return
+                end
+            end
+        end
+    end
+end)
+
+DS.Comm.Register("BNT_DEL", function(fields, sender)
+    if not DS.db or DS.IsSamePlayer(sender, DS.player.name) then return end
+    local id = fields[1]
+    for i = #DS.db.bounties, 1, -1 do
+        if DS.db.bounties[i].id == id then
+            table.remove(DS.db.bounties, i)
+            DS.FireCallback("BOUNTIES_UPDATED")
+            return
+        end
+    end
+end)
+
+DS.Comm.Register("BNT_CXL", function(fields, sender)
+    if not DS.db then return end
+    local bountyId, reqId, target = fields[1] or "", fields[2] or "", fields[3] or ""
+    local c = FindClientContract(bountyId, reqId, target)
+    if c and c.status ~= "EXECUTED" then
+        c.status = "CANCELLED"
+        DS.FireCallback("BOUNTIES_UPDATED")
+        DS.Print(DS.T(
+            "El contrato sobre " .. (c.target or target) .. " fue cancelado por el Mando.",
+            "The contract on " .. (c.target or target) .. " was cancelled by Command."
+        ))
     end
 end)
 

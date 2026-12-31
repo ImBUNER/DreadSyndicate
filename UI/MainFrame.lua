@@ -579,7 +579,14 @@ local function RenderBounties(c, track)
                 line1:SetPoint("TOPLEFT", 10, -8)
 
                 local ago = DS.UI.CreateLabel(card, DS.FormatTimeAgo(b.executedAt or b.createdAt), 10, DS.COLORS.STEEL_DIM, "RIGHT")
-                ago:SetPoint("TOPRIGHT", -10, -8)
+                ago:SetPoint("TOPRIGHT", DS.IsCommand() and -34 or -10, -8)
+
+                if DS.IsCommand() then
+                    local delH = DS.UI.CreateButton(card, "X", 20, 18, "crimson", function()
+                        DS.Bounties.CancelOrDelete(b.id)
+                    end)
+                    delH:SetPoint("TOPRIGHT", -8, -6)
+                end
 
                 local duoTag = b.executedDuo and " (Dúo)" or ""
                 local zName = DS.Data.GetZoneName(b.mapID, b.zoneText)
@@ -689,13 +696,20 @@ local function RenderBounties(c, track)
             tLbl:SetPoint("TOPLEFT", 10, -10)
 
             local goldLbl = DS.UI.CreateLabel(card, b.gold > 0 and (b.gold .. "g") or "+25 pts", 13, DS.COLORS.GOLD_BRIGHT, "RIGHT")
-            goldLbl:SetPoint("TOPRIGHT", -10, -10)
+            goldLbl:SetPoint("TOPRIGHT", (isVend and DS.IsCommand()) and -34 or -10, -10)
+
+            if isVend and DS.IsCommand() then
+                local delV = DS.UI.CreateButton(card, "X", 20, 18, "crimson", function()
+                    DS.Bounties.CancelOrDelete(b.id)
+                end)
+                delV:SetPoint("TOPRIGHT", -8, -8)
+            end
 
             local metaStr = DS.Data.FormatUnitMeta(b.targetLevel, b.targetClass, b.targetRace)
             local metaLbl = DS.UI.CreateLabel(card, metaStr ~= "" and metaStr or DS.T("Nivel / Clase desconocidos", "Unknown Level / Class"), 10, DS.COLORS.BONE, "LEFT")
             metaLbl:SetPoint("TOPLEFT", 10, -28)
 
-            local zName = DS.Data.GetZoneName(b.mapID)
+            local zName = DS.Data.GetZoneName(b.mapID, b.zoneText)
             local coords = (b.x and b.x > 0) and string.format(" (%.1f, %.1f)", b.x, b.y) or ""
             local locLbl = DS.UI.CreateLabel(card, zName .. coords, 10, DS.COLORS.STEEL_DIM, "LEFT")
             locLbl:SetPoint("TOPLEFT", 10, -45)
@@ -721,14 +735,25 @@ local function RenderBounties(c, track)
                 hLbl:SetPoint("TOPLEFT", 10, -96)
 
                 local canClaim, reason = DS.Bounties.CanClaim(b)
-                local claimText = iClaimed and DS.T("Cazando...", "Hunting...")
+                local claimText = iClaimed and DS.T("Soltar Caza", "Leave Hunt")
                     or (reason == "VIP_ONLY" and DS.L("VIP_LOCKED"))
                     or (reason == "FULL" and DS.L("HUNTERS_FULL"))
                     or DS.L("CLAIM_HUNT", #hunters)
-                local claimBtn = DS.UI.CreateButton(card, claimText, 138, 24, canClaim and "crimson" or "ghost", function()
-                    if canClaim then DS.Bounties.Claim(b.id) end
+                local claimBtn = DS.UI.CreateButton(card, claimText, 138, 24, (canClaim or iClaimed) and "crimson" or "ghost", function()
+                    if iClaimed then
+                        DS.Bounties.Unclaim(b.id)
+                    elseif canClaim then
+                        DS.Bounties.Claim(b.id)
+                    end
                 end)
                 claimBtn:SetPoint("BOTTOMLEFT", 10, 38)
+
+                if DS.IsCommand() then
+                    local cxlBtn = DS.UI.CreateButton(card, DS.T("Cancelar / Borrar", "Cancel / Delete"), 138, 24, "ghost", function()
+                        DS.Bounties.CancelOrDelete(b.id)
+                    end)
+                    cxlBtn:SetPoint("BOTTOMRIGHT", -10, 38)
+                end
 
                 local planABtn = DS.UI.CreateButton(card, "Plan A (Cliente)", 142, 22, "gold", function()
                     DS.Bounties.RequestPlanALayer(b.id)
@@ -1745,11 +1770,12 @@ local function RenderPublicPortal(c, track)
             e2:SetPoint("TOP", 0, -48)
         else
             local STATUS_META = {
-                QUEUED   = { hex = "FFC49B3E", es = "EN COLA",    en = "QUEUED"   },
-                RECEIVED = { hex = "FF60A5FA", es = "RECIBIDO",   en = "RECEIVED" },
-                HUNTING  = { hex = "FFE03540", es = "EN CAZA",    en = "HUNTING"  },
-                EXECUTED = { hex = "FF4ADE80", es = "EJECUTADO",  en = "EXECUTED" },
-                EXPIRED  = { hex = "FF8E8A84", es = "EXPIRADO",   en = "EXPIRED"  },
+                QUEUED    = { hex = "FFC49B3E", es = "EN COLA",    en = "QUEUED"    },
+                RECEIVED  = { hex = "FF60A5FA", es = "RECIBIDO",   en = "RECEIVED"  },
+                HUNTING   = { hex = "FFE03540", es = "EN CAZA",    en = "HUNTING"   },
+                EXECUTED  = { hex = "FF4ADE80", es = "EJECUTADO",  en = "EXECUTED"  },
+                EXPIRED   = { hex = "FF8E8A84", es = "EXPIRADO",   en = "EXPIRED"   },
+                CANCELLED = { hex = "FF9E8A84", es = "CANCELADO",  en = "CANCELLED" },
             }
             for idx = 1, #pageItems do
                 local item = pageItems[idx]
@@ -1765,7 +1791,12 @@ local function RenderPublicPortal(c, track)
                 l1:SetPoint("TOPLEFT", 10, -9)
 
                 local ago = DS.UI.CreateLabel(card, DS.FormatTimeAgo(item.executedAt > 0 and item.executedAt or item.createdAt), 10, DS.COLORS.STEEL_DIM, "RIGHT")
-                ago:SetPoint("TOPRIGHT", -10, -9)
+                ago:SetPoint("TOPRIGHT", -34, -9)
+
+                local delC = DS.UI.CreateButton(card, "X", 20, 18, "ghost", function()
+                    DS.Bounties.DeleteClientContract(item.reqId)
+                end)
+                delC:SetPoint("TOPRIGHT", -8, -7)
 
                 local zName = DS.Data.GetZoneName(item.mapID, item.zoneText)
                 if item.status == "EXECUTED" then
