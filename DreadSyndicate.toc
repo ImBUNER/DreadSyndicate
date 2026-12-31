@@ -1,11 +1,11 @@
 ## Interface: 16001, 16000
 ## AllowLoadGameType: camelot, standard
 ## Title: |cFF9E121BDread|r |cFFD8D2C5Syndicate|r
-## Notes: Official PvP, Trials, Bounties, Layering, Battlegrounds & Hall of Infamy addon for <Dread Syndicate> on WoW Forever.
-## Notes-esES: Addon oficial PvP, Pruebas, Contratos, Capas, Battlegrounds y Salón de la Infamia para <Dread Syndicate> en WoW Forever.
-## Notes-esMX: Addon oficial PvP, Pruebas, Contratos, Capas, Battlegrounds y Salón de la Infamia para <Dread Syndicate> en WoW Forever.
+## Notes: [HORDE ONLY - Cross-faction WIP] Official PvP, Trials, Bounties, Radar, BGs & Hall of Infamy addon for <Dread Syndicate> on WoW Forever.
+## Notes-esES: [SOLO HORDA - Soporte global en desarrollo] Addon oficial PvP, Pruebas, Contratos, Radar, BGs y Salón de la Infamia para <Dread Syndicate> en WoW Forever.
+## Notes-esMX: [SOLO HORDA - Soporte global en desarrollo] Addon oficial PvP, Pruebas, Contratos, Radar, BGs y Salón de la Infamia para <Dread Syndicate> en WoW Forever.
 ## Author: Discarded (Buner)
-## Version: 1.0.24
+## Version: 1.0.25
 ## X-Curse-Project-ID: 1920746
 ## IconTexture: Interface\AddOns\DreadSyndicate\Media\emblem
 ## SavedVariables: DreadSyndicateDB

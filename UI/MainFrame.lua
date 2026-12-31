@@ -1506,6 +1506,19 @@ local function RenderPublicPortal(c, track)
     local defaultOfficer = (DS.Command and DS.Command.GetDefaultOfficerTarget and DS.Command.GetDefaultOfficerTarget()) or "Discarded Namtar"
     local outbox = (DS.Command and DS.Command.GetOutbox and DS.Command.GetOutbox()) or {}
 
+    -- Prominent notice if an Alliance player opens the Public Portal
+    if DS.player and DS.player.faction == "Alliance" then
+        local alBox = track(CreateAccentInfoBlock(c, W, 44, DS.COLORS.CRIMSON_BRIGHT))
+        alBox:SetPoint("TOPLEFT", 0, y)
+        local alTxt = DS.UI.CreateLabel(alBox, DS.T(
+            "|cFFE03540[SOLO HORDA ACTUALMENTE]|r  <Dread Syndicate> opera en la Horda (WoW bloquea susurros/correo entre facciones). Estamos trabajando para abrir soporte a todos muy pronto.",
+            "|cFFE03540[HORDE ONLY FOR NOW]|r  <Dread Syndicate> currently operates on Horde (WoW blocks cross-faction whispers/mail). We are working on expanding support to everyone soon!"
+        ), 10, DS.COLORS.BONE, "LEFT")
+        alTxt:SetWidth(W - 20)
+        alTxt:SetPoint("LEFT", 10, 0)
+        y = y - 52
+    end
+
     local function ShowOutboxMailAction(statusLbl, reqId, destName)
         local okM, errM, targetDest = DS.Command.FillMailboxFromOutbox(reqId)
         if okM then
