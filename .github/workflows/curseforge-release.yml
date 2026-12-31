@@ -21,6 +21,7 @@ jobs:
         id: meta
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           INPUT_TAG: ${{ inputs.tag }}
           EVENT_TAG: ${{ github.event.release.tag_name }}
         run: |
@@ -29,14 +30,14 @@ jobs:
           elif [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
           else
-            TAG=$(gh release list -L 1 --json tagName -q '.[0].tagName')
+            TAG=$(gh release list -R "$GH_REPO" -L 1 --json tagName -q '.[0].tagName')
           fi
           if [ -z "$TAG" ]; then
             echo "ERROR: Could not determine release tag."
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          gh release view "$TAG" --json body -q '.body' > /tmp/release_notes.md
+          gh release view "$TAG" -R "$GH_REPO" --json body -q '.body' > /tmp/release_notes.md
 
       - name: Checkout repository at release tag
         uses: actions/checkout@v4
@@ -60,9 +61,10 @@ jobs:
       - name: Attach clean zip to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          gh release upload "$TAG" "/tmp/DreadSyndicate-${TAG}.zip" --clobber
+          gh release upload "$TAG" "/tmp/DreadSyndicate-${TAG}.zip" -R "$GH_REPO" --clobber
 
       - name: Upload to CurseForge (WoW Forever)
         env:
