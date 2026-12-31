@@ -499,48 +499,65 @@ local function InstallOfflineWhisperFilter()
     end)
 end
 
-local function SanitizeMailField(s)
+local function SanitizeMailField(s, maxLen)
     s = DS.SafeStr(s, "")
-    s = s:gsub("[\r\n|]", " ")
-    return DS.Trim(s)
+    -- Blizzard's mail server rejects unescaped '|' (pipe) with "Internal mail database error"
+    s = s:gsub("[\r\n|~%[%]]", " ")
+    s = DS.Trim(s)
+    if maxLen and #s > maxLen then
+        s = s:sub(1, maxLen)
+    end
+    return s
 end
 
 function DS.Command.BuildMailContent(item)
     if not item or not item.payload then return nil end
     local p = item.payload
-    local kind = p[1] or "APPLY"
-    local service = p[2] or (kind == "HIRE" and "KILL" or "COMBAT")
-    local target = SanitizeMailField(p[3] or "")
-    local zone = SanitizeMailField(p[5] or "")
-    local gold = SanitizeMailField(p[6] or "0")
-    local notes = SanitizeMailField(p[7] or "")
-    local cls = SanitizeMailField(p[8] or DS.player.class)
-    local lvl = SanitizeMailField(p[9] or tostring(DS.player.level))
-    local reqId = SanitizeMailField(item.id or p[11] or DS.GenID("APP"))
+    local kind = SanitizeMailField(p[1] or "APPLY", 12)
+    local service = SanitizeMailField(p[2] or (kind == "HIRE" and "KILL" or "COMBAT"), 16)
+    local target = SanitizeMailField(p[3] or "", 40)
+    local zone = SanitizeMailField(p[5] or "", 40)
+    local gold = SanitizeMailField(p[6] or "0", 10)
+    local notes = SanitizeMailField(p[7] or "", 140)
+    local cls = SanitizeMailField(p[8] or DS.player.class, 16)
+    local lvl = SanitizeMailField(p[9] or tostring(DS.player.level), 6)
+    local reqId = SanitizeMailField(item.id or p[11] or DS.GenID("APP"), 32)
     local dest = DS.NormalizeName(item.dest or FindOnlineOfficerTarget())
 
     local subject = (kind == "HIRE")
         and ("[DS-HIRE] " .. (target ~= "" and target or "Contrato"))
         or  ("[DS-APPLY] " .. service)
+    if #subject > 60 then subject = subject:sub(1, 60) end
 
     local lines = {}
     if kind == "HIRE" then
-        lines[#lines + 1] = "=== DREAD SYNDICATE · CONTRATO OFFLINE ==="
+        lines[#lines + 1] = "=== DREAD SYNDICATE - CONTRATO OFFLINE ==="
         lines[#lines + 1] = "Objetivo: " .. target
         lines[#lines + 1] = "Recompensa: " .. gold .. "g"
         if zone ~= "" then lines[#lines + 1] = "Zona: " .. zone end
         if notes ~= "" then lines[#lines + 1] = "Notas: " .. notes end
     else
-        lines[#lines + 1] = "=== DREAD SYNDICATE · POSTULACION OFFLINE ==="
+        lines[#lines + 1] = "=== DREAD SYNDICATE - POSTULACION OFFLINE ==="
         lines[#lines + 1] = "Rama PvP: " .. service
         if notes ~= "" then lines[#lines + 1] = "Mensaje: " .. notes end
     end
     lines[#lines + 1] = ""
-    lines[#lines + 1] = table.concat({
-        "[DS", "v1", reqId, kind, service, target, gold, zone, cls, lvl, notes
-    }, "|") .. "]"
+    -- Use '~' delimiter (NEVER '|', which triggers WoW "Internal mail database error")
+    local tagLine = "[DS~v1~" .. table.concat({
+        reqId, kind, service, target, gold, zone, cls, lvl, notes
+    }, "~") .. "]"
+    lines[#lines + 1] = tagLine
 
-    return dest, subject, table.concat(lines, "\n")
+    local body = table.concat(lines, "\n")
+    if #body > 450 then
+        -- Trim human-readable preview first while preserving intact machine tag
+        local shortHeader = (kind == "HIRE")
+            and ("DREAD SYNDICATE - CONTRATO: " .. target .. " (" .. gold .. "g)")
+            or  ("DREAD SYNDICATE - POSTULACION: " .. service)
+        body = shortHeader .. "\n\n" .. tagLine
+        if #body > 450 then body = body:sub(1, 450) end
+    end
+    return dest, subject, body
 end
 
 function DS.Command.ParseMailToPayload(subject, body, mailSender)
@@ -550,12 +567,18 @@ function DS.Command.ParseMailToPayload(subject, body, mailSender)
     if not isHire and not isApply then return nil end
 
     local text = DS.SafeStr(body, "")
-    local tag = text:match("%[DS|v1|([^%]]+)%]")
+    local sepChar = "~"
+    local tag = text:match("%[DS~v1~([^%]]+)%]")
+    if not tag then
+        -- Backwards-compatible fallback for any legacy pipe-delimited test payload
+        tag = text:match("%[DS|v1|([^%]]+)%]")
+        sepChar = "|"
+    end
     if tag then
         local parts = {}
         local start = 1
         while true do
-            local sep = tag:find("|", start, true)
+            local sep = tag:find(sepChar, start, true)
             if not sep then
                 parts[#parts + 1] = tag:sub(start)
                 break
