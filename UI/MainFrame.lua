@@ -355,6 +355,10 @@ local function RenderLedger(c, track)
                 isLoss and DS.COLORS.ASH or (e.killType == "BOUNTY" and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BRIGHT), "LEFT")
             badge:SetPoint("TOPLEFT", 10, -7)
 
+            local zName = DS.Data.GetZoneName(e.mapID, e.zoneText)
+            local sub = DS.UI.CreateLabel(row, string.format("%s (%.1f, %.1f)  ·  %s", zName, e.x or 0, e.y or 0, DS.FormatTimeAgo(e.ts)), 10, DS.COLORS.STEEL_DIM, "LEFT")
+            sub:SetPoint("LEFT", badge, "RIGHT", 8, 0)
+
             local enemyMeta = isLoss
                 and DS.Data.FormatUnitMeta(e.killerLevel, e.killerClass, e.killerRace)
                 or  DS.Data.FormatUnitMeta(e.victimLevel, e.victimClass, e.victimRace)
@@ -363,16 +367,13 @@ local function RenderLedger(c, track)
                 and string.format("%s%s  ->  %s", e.killer or "", metaSuffix, e.victim or "")
                 or  string.format("%s  ->  %s%s", e.killer or "", e.victim or "", metaSuffix)
             local names = DS.UI.CreateLabel(row, rowLine, 11, DS.COLORS.BONE, "LEFT")
-            names:SetPoint("LEFT", badge, "RIGHT", 8, 0)
+            names:SetWidth(548)
+            names:SetPoint("BOTTOMLEFT", 10, 6)
 
-            local zName = DS.Data.GetZoneName(e.mapID, e.zoneText)
-            local sub = DS.UI.CreateLabel(row, string.format("%s (%.1f, %.1f)  ·  %s", zName, e.x or 0, e.y or 0, DS.FormatTimeAgo(e.ts)), 10, DS.COLORS.STEEL_DIM, "LEFT")
-            sub:SetPoint("BOTTOMLEFT", 10, 6)
+            local ptsLbl = DS.UI.CreateLabel(row, e.pts > 0 and ("+" .. e.pts .. " pts") or "", 10, DS.COLORS.GOLD, "RIGHT")
+            ptsLbl:SetPoint("TOPRIGHT", -74, -7)
 
-            local ptsLbl = DS.UI.CreateLabel(row, e.pts > 0 and ("+" .. e.pts .. " pts") or "", 11, DS.COLORS.GOLD, "RIGHT")
-            ptsLbl:SetPoint("RIGHT", -76, 0)
-
-            local pinBtn = DS.UI.CreateButton(row, "Mapa", 58, 22, "ghost", function()
+            local pinBtn = DS.UI.CreateButton(row, DS.T("Mapa", "Map"), 58, 22, "ghost", function()
                 DS.Map.FocusLocation(e.mapID, e.x, e.y, (e.killer or "") .. " -> " .. (e.victim or ""), isLoss)
             end)
             pinBtn:SetPoint("RIGHT", -8, 0)
