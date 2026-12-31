@@ -330,6 +330,9 @@ function DS.Bounties.PublishContract(data)
         DS.Comm.SendWhisper(clientName, "BNT_APR", {
             entry.id, entry.reqId or "", entry.target, tostring(entry.gold), DS.player.name,
         })
+        if DS.Command and DS.Command.SendOfficerListToClient then
+            DS.Command.SendOfficerListToClient(clientName)
+        end
     end
     DS.FireCallback("BOUNTIES_UPDATED")
     return entry
@@ -783,6 +786,9 @@ function DS.Bounties.SetPaymentStatus(bountyId, status)
         DS.Comm.SendWhisper(clientName, "PAY_CL", {
             entry.id, entry.reqId or "", entry.target or "", status, DS.player.name,
         })
+        if DS.Command and DS.Command.SendOfficerListToClient then
+            DS.Command.SendOfficerListToClient(clientName)
+        end
     end
 
     DS.FireCallback("BOUNTIES_UPDATED")

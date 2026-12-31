@@ -5,7 +5,7 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.27"
+DS.VERSION = "1.0.28"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
@@ -439,6 +439,7 @@ DS.DEFAULTS_GLOBAL = {
     applications = {},  -- incoming public portal apps & hire requests
     outbox = {},        -- persistent offline queue for external portal submissions
     clientContracts = {}, -- external client personal contract history & analytics
+    knownOfficers = { "Discarded Namtar" }, -- auto-synced Dread Lord / Consul / Commander roster
     auditAlerts = {},   -- anti-fraud & addon audit entries
     gmInbox = {},       -- private GM Vault (Discarded / Dread Lord only)
     infamy = {},        -- 9 Hall of Infamy titles + reign histories

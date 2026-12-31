@@ -163,7 +163,8 @@ DS.LOCALES = {
     HIRE_GOLD     = { ES = "Oro ofrecido:",                         EN = "Gold reward:" },
     HIRE_SERVICE  = { ES = "Tipo de servicio:",                     EN = "Service type:" },
     HIRE_NOTES    = { ES = "Detalles (capa, clase, escolta...):",   EN = "Details (layer, class, escort...):" },
-    HIRE_OFFICER  = { ES = "Oficial conectado (Nombre Apellido):",  EN = "Online Officer (First Last):" },
+    HIRE_OFFICER  = { ES = "Oficial destinatario (opcional):",      EN = "Target Officer (optional):" },
+    HIRE_OFFICER_AUTO = { ES = "Auto: Oficiales de Mando conectados", EN = "Auto: Online Command Officers" },
     HIRE_SUBMIT   = { ES = "Enviar Encargo Verificado",             EN = "Send Verified Contract" },
     HIRE_PAY_NOTE = {
         ES = "Sin viajes previos al buzón: pagas en 24h tras el Certificado de Ejecución (Trade o correo a %s). Impago = Lista Negra permanente.",

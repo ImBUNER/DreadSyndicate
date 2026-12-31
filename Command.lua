@@ -63,8 +63,113 @@ function DS.Command.DeleteBroadcast(id)
 end
 
 -- ============================================================================
--- Public Portal Submissions (Verified WoW Sender, Zero Anonymous Requests)
+-- Public Portal Submissions (Auto Multi-Officer Routing: Lord, Consul, Commander)
 -- ============================================================================
+
+local silentRetryUntil = {} -- [lowerDest] = expiryTimestamp
+local sysFilterInstalled = false
+
+local function InstallOfflineWhisperFilter()
+    if sysFilterInstalled then return end
+    local addFilter = (_G.ChatFrameUtil and _G.ChatFrameUtil.AddMessageEventFilter) or _G.ChatFrame_AddMessageEventFilter
+    if not addFilter then return end
+    sysFilterInstalled = true
+    pcall(addFilter, "CHAT_MSG_SYSTEM", function(_, _, msg)
+        if not msg or DS.IsSecret(msg) then return false end
+        local now = DS.Now()
+        local lowerMsg = tostring(msg):lower()
+        for destLower, untilTs in pairs(silentRetryUntil) do
+            if now <= untilTs and lowerMsg:find(destLower, 1, true) then
+                return true -- Suppress offline whisper error during silent multi-officer fanout / outbox retry
+            elseif now > untilTs then
+                silentRetryUntil[destLower] = nil
+            end
+        end
+        return false
+    end)
+end
+
+function DS.Command.SyncKnownOfficersFromRoster()
+    if not DS.db or not DS.IsMember() or not DS.db.members then return end
+    local gmName = (DS.GetGMName and DS.GetGMName()) or "Discarded Namtar"
+    local officers = {}
+    local seen = {}
+
+    local function AddOfficer(name)
+        name = DS.NormalizeName(name or "")
+        if name == "" then return end
+        local key = name:lower()
+        if not seen[key] then
+            seen[key] = true
+            officers[#officers + 1] = name
+        end
+    end
+
+    -- Collect all Command ranks (0=Dread Lord, 1=Dread Consul, 2=Dread Commander), ordered by rank
+    local ranked = {}
+    for name, rec in pairs(DS.db.members) do
+        if rec and rec.rankLvl ~= nil and rec.rankLvl <= 2 then
+            ranked[#ranked + 1] = { name = DS.NormalizeName(rec.name or name), rankLvl = rec.rankLvl }
+        end
+    end
+    table.sort(ranked, function(a, b)
+        if a.rankLvl ~= b.rankLvl then return a.rankLvl < b.rankLvl end
+        return a.name < b.name
+    end)
+    for i = 1, #ranked do
+        AddOfficer(ranked[i].name)
+    end
+    AddOfficer(gmName)
+    DS.db.knownOfficers = officers
+end
+
+function DS.Command.GetKnownOfficers(explicitOfficer)
+    local gmName = (DS.GetGMName and DS.GetGMName()) or "Discarded Namtar"
+    local list = {}
+    local seen = {}
+    local function Push(name)
+        name = DS.NormalizeName(name or "")
+        if name == "" then return end
+        local key = name:lower()
+        if not seen[key] then
+            seen[key] = true
+            list[#list + 1] = name
+        end
+    end
+
+    if explicitOfficer and explicitOfficer ~= "" then
+        Push(explicitOfficer)
+    end
+    if DS.db and DS.db.knownOfficers then
+        for i = 1, #DS.db.knownOfficers do
+            Push(DS.db.knownOfficers[i])
+        end
+    end
+    if DS.db and DS.db.members then
+        for name, rec in pairs(DS.db.members) do
+            if rec and rec.rankLvl ~= nil and rec.rankLvl <= 2 then
+                Push(rec.name or name)
+            end
+        end
+    end
+    Push(gmName)
+    return list
+end
+
+function DS.Command.SendOfficerListToClient(clientName)
+    if not DS.IsCommand() then return end
+    clientName = DS.NormalizeName(clientName or "")
+    if clientName == "" or DS.IsSamePlayer(clientName, DS.player.name) then return end
+    DS.Command.SyncKnownOfficersFromRoster()
+    local officers = DS.Command.GetKnownOfficers()
+    local fields = {}
+    for i = 1, math.min(#officers, 12) do
+        fields[#fields + 1] = officers[i]
+    end
+    if #fields > 0 then
+        DS.Comm.SendWhisper(clientName, "CMD_LIST", fields, 5)
+    end
+end
 
 local function FindOnlineOfficerTarget()
     if DS.db and DS.db.members then
@@ -79,6 +184,18 @@ end
 
 function DS.Command.GetDefaultOfficerTarget()
     return FindOnlineOfficerTarget()
+end
+
+local function SendPortalFanout(targets, payload)
+    InstallOfflineWhisperFilter()
+    local now = DS.Now()
+    for i = 1, #targets do
+        local dest = targets[i]
+        if dest and dest ~= "" then
+            silentRetryUntil[dest:lower()] = now + 2
+            DS.Comm.SendWhisper(dest, "PORTAL", payload, 1)
+        end
+    end
 end
 
 local function EnqueueOutbox(reqId, dest, payload, sender)
@@ -132,8 +249,9 @@ function DS.Command.SubmitPublicHire(service, target, zoneText, gold, notes, off
     if DS.Bounties and DS.Bounties.IsDefaulter(DS.player.name) then
         return false, "BLACKLISTED"
     end
-    local dest = DS.NormalizeName(officerTarget or "")
-    if dest == "" then dest = FindOnlineOfficerTarget() end
+    local explicit = DS.NormalizeName(officerTarget or "")
+    local targets = DS.Command.GetKnownOfficers(explicit)
+    local primaryDest = (explicit ~= "") and explicit or ((DS.GetGMName and DS.GetGMName()) or targets[1] or "Discarded Namtar")
 
     local reqId = DS.GenID("APP")
     local mapID = DS.Data.ZONE_BY_NAME[DS.Trim(zoneText or ""):lower()] or 0
@@ -157,8 +275,8 @@ function DS.Command.SubmitPublicHire(service, target, zoneText, gold, notes, off
         DS.Comm.SendGuild("PORTAL", payload, 3)
         DS.FireCallback("PORTAL_DELIVERED", { reqId = reqId, officer = DS.player.name })
     else
-        -- Always save to persistent Outbox + Client Contract History
-        EnqueueOutbox(reqId, dest, payload, DS.player.name)
+        -- Always save to persistent Outbox + Client Contract History, then fanout to all Command officers
+        EnqueueOutbox(reqId, primaryDest, payload, DS.player.name)
         if DS.Bounties and DS.Bounties.RecordClientContract then
             DS.Bounties.RecordClientContract({
                 reqId = reqId,
@@ -167,21 +285,22 @@ function DS.Command.SubmitPublicHire(service, target, zoneText, gold, notes, off
                 zoneText = DS.SafeStr(zoneText, ""),
                 mapID = mapID,
                 notes = DS.SafeStr(notes, ""),
-                officer = dest,
+                officer = primaryDest,
                 status = "QUEUED",
             })
         end
-        DS.Comm.SendWhisper(dest, "PORTAL", payload, 2)
+        SendPortalFanout(targets, payload)
     end
-    return true, dest, reqId
+    return true, primaryDest, reqId, #targets
 end
 
 function DS.Command.SubmitPublicApplication(branch, notes, officerTarget)
     if DS.Bounties and DS.Bounties.IsDefaulter(DS.player.name) then
         return false, "BLACKLISTED"
     end
-    local dest = DS.NormalizeName(officerTarget or "")
-    if dest == "" then dest = FindOnlineOfficerTarget() end
+    local explicit = DS.NormalizeName(officerTarget or "")
+    local targets = DS.Command.GetKnownOfficers(explicit)
+    local primaryDest = (explicit ~= "") and explicit or ((DS.GetGMName and DS.GetGMName()) or targets[1] or "Discarded Namtar")
 
     local reqId = DS.GenID("APP")
     local payload = {
@@ -202,10 +321,10 @@ function DS.Command.SubmitPublicApplication(branch, notes, officerTarget)
         DS.Comm.SendGuild("PORTAL", payload, 3)
         DS.FireCallback("PORTAL_DELIVERED", { reqId = reqId, officer = DS.player.name })
     else
-        EnqueueOutbox(reqId, dest, payload, DS.player.name)
-        DS.Comm.SendWhisper(dest, "PORTAL", payload, 2)
+        EnqueueOutbox(reqId, primaryDest, payload, DS.player.name)
+        SendPortalFanout(targets, payload)
     end
-    return true, dest, reqId
+    return true, primaryDest, reqId, #targets
 end
 
 function DS.Command._ReceivePortalSubmission(fields, sender, channel)
@@ -416,13 +535,33 @@ DS.Comm.Register("PORTAL", function(fields, sender, channel)
     if not DS.IsCommand() then return end
     local ok, reqId = DS.Command._ReceivePortalSubmission(fields, sender, channel)
     if ok and channel == "WHISPER" then
-        -- Send instant delivery ACK back to the external client
+        -- Send instant delivery ACK + up-to-date Command officer roster back to the external client
         DS.Comm.SendWhisper(sender, "PORTAL_ACK", { reqId or "", DS.player.name })
+        DS.Command.SendOfficerListToClient(sender)
         -- Relay to other online Command officers via guild channel
         local relay = {}
         for i = 1, 11 do relay[i] = fields[i] or "" end
         relay[12] = DS.NormalizeName(sender)
         DS.Comm.SendGuild("PORTAL_SYNC", relay)
+    end
+end)
+
+DS.Comm.Register("CMD_LIST", function(fields)
+    if not DS.db or not fields or #fields == 0 then return end
+    local updated = {}
+    local seen = {}
+    for i = 1, #fields do
+        local name = DS.NormalizeName(fields[i] or "")
+        if name ~= "" then
+            local k = name:lower()
+            if not seen[k] then
+                seen[k] = true
+                updated[#updated + 1] = name
+            end
+        end
+    end
+    if #updated > 0 then
+        DS.db.knownOfficers = updated
     end
 end)
 
@@ -475,29 +614,6 @@ end)
 -- ============================================================================
 -- 3-Layer Offline Delivery Engine (Account Sync + Silent Retry + WoW Mailbox Bridge)
 -- ============================================================================
-
-local silentRetryUntil = {} -- [lowerDest] = expiryTimestamp
-local sysFilterInstalled = false
-
-local function InstallOfflineWhisperFilter()
-    if sysFilterInstalled then return end
-    local addFilter = (_G.ChatFrameUtil and _G.ChatFrameUtil.AddMessageEventFilter) or _G.ChatFrame_AddMessageEventFilter
-    if not addFilter then return end
-    sysFilterInstalled = true
-    pcall(addFilter, "CHAT_MSG_SYSTEM", function(_, _, msg)
-        if not msg or DS.IsSecret(msg) then return false end
-        local now = DS.Now()
-        local lowerMsg = tostring(msg):lower()
-        for destLower, untilTs in pairs(silentRetryUntil) do
-            if now <= untilTs and lowerMsg:find(destLower, 1, true) then
-                return true -- Suppress offline whisper error during silent background outbox retry
-            elseif now > untilTs then
-                silentRetryUntil[destLower] = nil
-            end
-        end
-        return false
-    end)
-end
 
 local function SanitizeMailField(s, maxLen)
     s = DS.SafeStr(s, "")
@@ -760,18 +876,17 @@ end
 function DS.Command.RetryOutbox()
     if not DS.db or not DS.db.outbox or #DS.db.outbox == 0 then return 0 end
     if DS.IsMember() then return 0 end
-    InstallOfflineWhisperFilter()
     local now = DS.Now()
     local tried = 0
     for i = #DS.db.outbox, 1, -1 do
         local item = DS.db.outbox[i]
         if (now - (item.createdAt or 0)) > (14 * 86400) then
             table.remove(DS.db.outbox, i)
-        elseif item.dest and item.dest ~= "" and item.payload and (now - (item.lastTry or 0)) >= 120 then
+        elseif item.payload and (now - (item.lastTry or 0)) >= 120 then
             item.lastTry = now
-            silentRetryUntil[item.dest:lower()] = now + 2
-            DS.Comm.SendWhisper(item.dest, "PORTAL", item.payload, 1)
-            tried = tried + 1
+            local targets = DS.Command.GetKnownOfficers(item.dest)
+            SendPortalFanout(targets, item.payload)
+            tried = tried + #targets
         end
     end
     return tried
@@ -858,9 +973,12 @@ end
 
 DS.RegisterCallback("CORE_LOGIN", function()
     InstallOfflineWhisperFilter()
+    if DS.IsMember() then
+        DS.Command.SyncKnownOfficersFromRoster()
+    end
     if DS.IsCommand() then
         DS.Command.ProcessAccountOutbox()
-    else
+    elseif not DS.IsMember() then
         if _G.C_Timer and _G.C_Timer.After then
             _G.C_Timer.After(6, function() DS.Command.RetryOutbox() end)
         end
@@ -871,6 +989,9 @@ DS.RegisterCallback("CORE_LOGIN", function()
 end)
 
 DS.RegisterCallback("ROSTER_UPDATED", function()
+    if DS.IsMember() then
+        DS.Command.SyncKnownOfficersFromRoster()
+    end
     if DS.IsCommand() then
         DS.Command.ProcessAccountOutbox()
     end

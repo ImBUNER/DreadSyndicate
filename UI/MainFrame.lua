@@ -1613,8 +1613,7 @@ local function RenderPublicPortal(c, track)
 
         local lOff = track(DS.UI.CreateLabel(c, DS.L("HIRE_OFFICER"), 10, DS.COLORS.GOLD, "LEFT"))
         lOff:SetPoint("TOPLEFT", 0, y)
-        local oIn = track(DS.UI.CreateInput(c, 260, 24, defaultOfficer))
-        oIn:SetText(defaultOfficer)
+        local oIn = track(DS.UI.CreateInput(c, 260, 24, DS.L("HIRE_OFFICER_AUTO")))
         oIn:SetPoint("TOPLEFT", 0, y - 16)
 
         local l4 = track(DS.UI.CreateLabel(c, DS.L("HIRE_NOTES"), 10, DS.COLORS.BONE, "LEFT"))
@@ -1631,24 +1630,22 @@ local function RenderPublicPortal(c, track)
         if #outbox > 0 then
             statusLbl:SetTextColor(unpack(DS.COLORS.GOLD_BRIGHT))
             statusLbl:SetText(DS.T(
-                "Tienes " .. #outbox .. " solicitud(es) en cola offline -> se reenvía sola al coincidir online o en 1 clic en un buzón.",
-                "You have " .. #outbox .. " submission(s) in offline queue -> auto-retries online or 1-click at any mailbox."
+                "Tienes " .. #outbox .. " solicitud(es) en cola offline -> se reenvía sola al primer oficial que conecte o en 1 clic en un buzón.",
+                "You have " .. #outbox .. " submission(s) in offline queue -> auto-delivers to first online officer or 1-click at any mailbox."
             ))
         end
 
         local mailBtn = track(DS.UI.CreateButton(c, DS.T("Enviar por Buzón (Offline)", "Send via Mail (Offline)"), 210, 32, "gold", function()
             local officerName = DS.Trim(oIn:GetText() or "")
-            if officerName == "" then officerName = defaultOfficer end
             if not lastReqId and DS.Trim(tIn:GetText() or "") ~= "" then
                 local okQ, _, newId = DS.Command.SubmitPublicHire("KILL", tIn:GetText(), zIn:GetText(), gIn:GetText(), nIn:GetText(), officerName)
                 if okQ then lastReqId = newId end
             end
-            ShowOutboxMailAction(statusLbl, lastReqId, officerName)
+            ShowOutboxMailAction(statusLbl, lastReqId, officerName ~= "" and officerName or defaultOfficer)
         end))
 
         local subBtn = track(DS.UI.CreateButton(c, DS.L("HIRE_SUBMIT"), 240, 32, "crimson", function()
             local officerName = DS.Trim(oIn:GetText() or "")
-            if officerName == "" then officerName = defaultOfficer end
             local ok, info, reqId = DS.Command.SubmitPublicHire("KILL", tIn:GetText(), zIn:GetText(), gIn:GetText(), nIn:GetText(), officerName)
             if not ok then
                 local errMsg = (info == "EMPTY_TARGET") and DS.T("Escribe el nombre del objetivo primero.", "Enter the target name first.")
@@ -1665,7 +1662,9 @@ local function RenderPublicPortal(c, track)
                 return
             end
             statusLbl:SetTextColor(unpack(DS.COLORS.GOLD))
-            statusLbl:SetText(DS.L("PORTAL_SENDING", info))
+            statusLbl:SetText(officerName ~= ""
+                and DS.L("PORTAL_SENDING", officerName)
+                or  DS.T("Buscando oficiales de Mando conectados... esperando confirmación...", "Reaching online Command officers... awaiting confirmation..."))
             portalPending = {
                 reqId = reqId,
                 dest = info,
@@ -1687,8 +1686,8 @@ local function RenderPublicPortal(c, track)
                         if statusLbl and statusLbl.SetText then
                             statusLbl:SetTextColor(unpack(DS.COLORS.GOLD_BRIGHT))
                             statusLbl:SetText(DS.T(
-                                destName .. " está desconectado. Guardado en tu cola automática — o pulsa 'Enviar por Buzón (Offline)' en un buzón para entrega 100% garantizada.",
-                                destName .. " is offline. Saved in auto-retry queue — or click 'Send via Mail (Offline)' at a mailbox for 100% guaranteed delivery."
+                                "Ningún oficial conectado ahora. Guardado en tu cola automática — o pulsa 'Enviar por Buzón (Offline)' en un buzón para enviarlo a " .. destName .. ".",
+                                "No officers online right now. Saved in auto-retry queue — or click 'Send via Mail (Offline)' at a mailbox to mail " .. destName .. "."
                             ))
                         end
                     end
@@ -1912,8 +1911,7 @@ local function RenderPublicPortal(c, track)
         end))
         bH:SetPoint("LEFT", bC, "RIGHT", 8, 0)
 
-        local oInA = track(DS.UI.CreateInput(c, 256, 25, defaultOfficer))
-        oInA:SetText(defaultOfficer)
+        local oInA = track(DS.UI.CreateInput(c, 256, 25, DS.L("HIRE_OFFICER_AUTO")))
         oInA:SetPoint("TOPLEFT", 360, y - 16)
         y = y - 52
 
@@ -1931,24 +1929,22 @@ local function RenderPublicPortal(c, track)
         if #outbox > 0 then
             statusLblA:SetTextColor(unpack(DS.COLORS.GOLD_BRIGHT))
             statusLblA:SetText(DS.T(
-                "Tienes " .. #outbox .. " solicitud(es) en cola offline -> se reenvía sola al coincidir online o en 1 clic desde cualquier buzón.",
-                "You have " .. #outbox .. " submission(s) in offline queue -> auto-retries online or 1-click from any mailbox."
+                "Tienes " .. #outbox .. " solicitud(es) en cola offline -> se reenvía sola al primer oficial que conecte o en 1 clic desde cualquier buzón.",
+                "You have " .. #outbox .. " submission(s) in offline queue -> auto-delivers to first online officer or 1-click from any mailbox."
             ))
         end
 
         local mailBtnA = track(DS.UI.CreateButton(c, DS.T("Enviar por Buzón (Offline)", "Send via Mail (Offline)"), 210, 32, "gold", function()
             local officerName = DS.Trim(oInA:GetText() or "")
-            if officerName == "" then officerName = defaultOfficer end
             if not lastReqIdA then
                 local okQ, _, newId = DS.Command.SubmitPublicApplication(selBr, nIn:GetText(), officerName)
                 if okQ then lastReqIdA = newId end
             end
-            ShowOutboxMailAction(statusLblA, lastReqIdA, officerName)
+            ShowOutboxMailAction(statusLblA, lastReqIdA, officerName ~= "" and officerName or defaultOfficer)
         end))
 
         local sendA = track(DS.UI.CreateButton(c, DS.L("APPLY_SUBMIT"), 240, 32, "crimson", function()
             local officerName = DS.Trim(oInA:GetText() or "")
-            if officerName == "" then officerName = defaultOfficer end
             local ok, info, reqId = DS.Command.SubmitPublicApplication(selBr, nIn:GetText(), officerName)
             if not ok then
                 statusLblA:SetTextColor(unpack(DS.COLORS.CRIMSON_BRIGHT))
@@ -1963,7 +1959,9 @@ local function RenderPublicPortal(c, track)
                 return
             end
             statusLblA:SetTextColor(unpack(DS.COLORS.GOLD))
-            statusLblA:SetText(DS.L("PORTAL_SENDING", info))
+            statusLblA:SetText(officerName ~= ""
+                and DS.L("PORTAL_SENDING", officerName)
+                or  DS.T("Buscando oficiales de Mando conectados... esperando confirmación...", "Reaching online Command officers... awaiting confirmation..."))
             portalPending = {
                 reqId = reqId,
                 dest = info,
@@ -1984,8 +1982,8 @@ local function RenderPublicPortal(c, track)
                         if statusLblA and statusLblA.SetText then
                             statusLblA:SetTextColor(unpack(DS.COLORS.GOLD_BRIGHT))
                             statusLblA:SetText(DS.T(
-                                destName .. " está desconectado. Guardado en tu cola automática — o pulsa 'Enviar por Buzón (Offline)' en un buzón para entrega 100% garantizada.",
-                                destName .. " is offline. Saved in auto-retry queue — or click 'Send via Mail (Offline)' at a mailbox for 100% guaranteed delivery."
+                                "Ningún oficial conectado ahora. Guardado en tu cola automática — o pulsa 'Enviar por Buzón (Offline)' en un buzón para enviarlo a " .. destName .. ".",
+                                "No officers online right now. Saved in auto-retry queue — or click 'Send via Mail (Offline)' at a mailbox to mail " .. destName .. "."
                             ))
                         end
                     end
