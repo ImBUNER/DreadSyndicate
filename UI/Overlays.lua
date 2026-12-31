@@ -227,12 +227,61 @@ end
 --    Clickable to open World Map (M) with 60s pin (anti-taint safe)!
 -- ============================================================================
 
+local queuedCert = nil
+local queuedCeremony = nil
+
+local function IsInCombatNow()
+    return _G.InCombatLockdown and DS.SafeBool(_G.InCombatLockdown(), false) or false
+end
+
+local function PositionKillBanner(f)
+    f:ClearAllPoints()
+    if DS.char and DS.char.bannerPos then
+        local p = DS.char.bannerPos
+        f:SetPoint(p.point or "TOP", _G.UIParent, p.point or "TOP", p.x or 0, p.y or -46)
+    else
+        local hudOn = DS.db and DS.db.config and DS.db.config.showHud
+        f:SetPoint("TOP", _G.UIParent, "TOP", 0, hudOn and -46 or -18)
+    end
+end
+
+local function PositionBroadcastBanner(f)
+    f:ClearAllPoints()
+    if DS.char and DS.char.broadcastPos then
+        local p = DS.char.broadcastPos
+        f:SetPoint(p.point or "TOP", _G.UIParent, p.point or "TOP", p.x or 0, p.y or -114)
+    else
+        local popupShown = _G.StaticPopup1 and _G.StaticPopup1.IsShown and _G.StaticPopup1:IsShown()
+        local hudOn = DS.db and DS.db.config and DS.db.config.showHud
+        local yOff = popupShown and -228 or (hudOn and -114 or -86)
+        f:SetPoint("TOP", _G.UIParent, "TOP", 0, yOff)
+    end
+end
+
 local function BuildKillBanner()
     if killBannerFrame then return killBannerFrame end
     local f = _G.CreateFrame("Button", "DreadSyndicateKillBanner", _G.UIParent, "BackdropTemplate")
-    f:SetSize(410, 74)
-    f:SetPoint("TOP", _G.UIParent, "TOP", 0, -78)
+    f:SetSize(356, 60)
+    PositionKillBanner(f)
     f:SetFrameStrata("HIGH")
+    f:SetMovable(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self)
+        if _G.IsShiftKeyDown and _G.IsShiftKeyDown() then
+            self._dragging = true
+            self:StartMoving()
+        end
+    end)
+    f:SetScript("OnDragStop", function(self)
+        if self._dragging then
+            self._dragging = false
+            self:StopMovingOrSizing()
+            if DS.char then
+                local pt, _, _, x, y = self:GetPoint()
+                DS.char.bannerPos = { point = pt or "TOP", x = x or 0, y = y or -46 }
+            end
+        end
+    end)
     f:Hide()
 
     -- Bleeding edge bars (grow in width & opacity from streak 1 -> 5)
@@ -260,24 +309,25 @@ local function BuildKillBanner()
     f.edgeRight:SetPoint("BOTTOMRIGHT", 0, 0)
     f.edgeRight:SetWidth(3)
 
-    f.emblem = DS.UI.CreateEmblem(f, 40, false)
-    f.emblem:SetPoint("LEFT", 12, 0)
+    f.emblem = DS.UI.CreateEmblem(f, 32, false)
+    f.emblem:SetPoint("LEFT", 10, 0)
 
-    f.line1 = DS.UI.CreateLabel(f, "", 13, DS.COLORS.CRIMSON_BRIGHT, "LEFT")
-    f.line1:SetPoint("TOPLEFT", f.emblem, "TOPRIGHT", 10, 6)
+    f.line1 = DS.UI.CreateLabel(f, "", 12, DS.COLORS.CRIMSON_BRIGHT, "LEFT")
+    f.line1:SetPoint("TOPLEFT", f.emblem, "TOPRIGHT", 8, 5)
 
-    f.badgeRight = DS.UI.CreateLabel(f, "", 11, DS.COLORS.GOLD_BRIGHT, "RIGHT")
-    f.badgeRight:SetPoint("TOPRIGHT", -12, -10)
+    f.badgeRight = DS.UI.CreateLabel(f, "", 10, DS.COLORS.GOLD_BRIGHT, "RIGHT")
+    f.badgeRight:SetPoint("TOPRIGHT", -10, -8)
 
-    f.line2 = DS.UI.CreateLabel(f, "", 11, DS.COLORS.BONE, "LEFT")
-    f.line2:SetWidth(336)
-    f.line2:SetPoint("TOPLEFT", f.line1, "BOTTOMLEFT", 0, -4)
+    f.line2 = DS.UI.CreateLabel(f, "", 10, DS.COLORS.BONE, "LEFT")
+    f.line2:SetWidth(296)
+    f.line2:SetPoint("TOPLEFT", f.line1, "BOTTOMLEFT", 0, -3)
 
-    f.line3 = DS.UI.CreateLabel(f, "", 10, DS.COLORS.GOLD, "LEFT")
-    f.line3:SetWidth(336)
-    f.line3:SetPoint("TOPLEFT", f.line2, "BOTTOMLEFT", 0, -4)
+    f.line3 = DS.UI.CreateLabel(f, "", 9, DS.COLORS.GOLD, "LEFT")
+    f.line3:SetWidth(296)
+    f.line3:SetPoint("TOPLEFT", f.line2, "BOTTOMLEFT", 0, -3)
 
     f:SetScript("OnClick", function(self)
+        if _G.IsShiftKeyDown and _G.IsShiftKeyDown() then return end
         if self._mapID and self._mapID > 0 and DS.Map and DS.Map.FocusLocation then
             DS.Map.FocusLocation(self._mapID, self._x, self._y, self._pinLabel, self._isFall)
         end
@@ -296,14 +346,7 @@ function DS.Overlays.ShowKillBanner(entry, isFall)
     f._y = entry.y or 50
     f._isFall = isFall and true or false
 
-    -- Avoid overlapping Blizzard StaticPopup1 (Release Spirit / Resurrect / Ready Check)
-    local popupShown = (_G.StaticPopup1 and _G.StaticPopup1.IsShown and _G.StaticPopup1:IsShown()) or isFall
-    f:ClearAllPoints()
-    if popupShown then
-        f:SetPoint("TOP", _G.UIParent, "TOP", 0, -252)
-    else
-        f:SetPoint("TOP", _G.UIParent, "TOP", 0, -78)
-    end
+    PositionKillBanner(f)
 
     local zoneName = DS.Data.GetZoneName(entry.mapID, entry.zoneText)
     local coords = (entry.x and entry.x > 0) and string.format(" (%.1f, %.1f)", entry.x, entry.y) or ""
@@ -329,27 +372,45 @@ function DS.Overlays.ShowKillBanner(entry, isFall)
         f.line3:SetText(zoneName .. coords .. "  ·  " .. DS.L("CLICK_MAP_HINT"))
         f._pinLabel = DS.L("ALLY_SLAIN") .. ": " .. entry.victim
     else
-        -- Escalating crimson bleeding borders (1 -> 5+ kills)
+        -- Escalating crimson bleeding borders (1 -> 5+ kills), gold accent for Vendetta/Bounty
         local streak = math.max(1, math.min(5, entry.streak or 1))
+        local isVendettaKill = (entry.killType == "VENDETTA")
+        local isBountyKill = (entry.killType == "BOUNTY")
         local titleKey = "KILL_" .. tostring(streak)
         local slashes = string.rep("/", streak)
         local edgeW = 2 + streak * 2
         local alpha = 0.45 + streak * 0.11
 
-        DS.UI.ApplyBackdrop(f, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON_BRIGHT, streak >= 3 and 2 or 1)
+        local borderCol = (isVendettaKill or isBountyKill) and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BRIGHT
+        DS.UI.ApplyBackdrop(f, DS.COLORS.OBSIDIAN, borderCol, (streak >= 3 or isVendettaKill or isBountyKill) and 2 or 1)
         f.emblem:SetTexture(DS.MEDIA.EMBLEM)
-        f.edgeTop:SetVertexColor(0.84, 0.11, 0.16, alpha)
-        f.edgeBot:SetVertexColor(0.84, 0.11, 0.16, alpha)
-        f.edgeLeft:SetVertexColor(0.84, 0.11, 0.16, alpha)
-        f.edgeRight:SetVertexColor(0.84, 0.11, 0.16, alpha)
+        if isVendettaKill or isBountyKill then
+            f.edgeTop:SetVertexColor(0.94, 0.78, 0.35, 0.85)
+            f.edgeBot:SetVertexColor(0.94, 0.78, 0.35, 0.85)
+            f.edgeLeft:SetVertexColor(0.94, 0.78, 0.35, 0.85)
+            f.edgeRight:SetVertexColor(0.94, 0.78, 0.35, 0.85)
+        else
+            f.edgeTop:SetVertexColor(0.84, 0.11, 0.16, alpha)
+            f.edgeBot:SetVertexColor(0.84, 0.11, 0.16, alpha)
+            f.edgeLeft:SetVertexColor(0.84, 0.11, 0.16, alpha)
+            f.edgeRight:SetVertexColor(0.84, 0.11, 0.16, alpha)
+        end
         f.edgeTop:SetHeight(streak >= 3 and 3 or 2)
         f.edgeBot:SetHeight(streak >= 4 and 4 or 2)
         f.edgeLeft:SetWidth(edgeW)
         f.edgeRight:SetWidth(edgeW)
 
         local rInfo = DS.GetRankInfo(entry.killerRank or 5)
-        f.line1:SetTextColor(0.95, 0.22, 0.26, 1)
-        f.line1:SetText(DS.L(titleKey) .. "  |cFFC49B3E" .. slashes .. "|r")
+        if isVendettaKill then
+            f.line1:SetTextColor(0.94, 0.78, 0.35, 1)
+            f.line1:SetText(DS.T("VENDETTA CUMPLIDA", "VENDETTA CLAIMED") .. (streak > 1 and ("  " .. slashes) or ""))
+        elseif isBountyKill then
+            f.line1:SetTextColor(0.94, 0.78, 0.35, 1)
+            f.line1:SetText(DS.T("CONTRATO EJECUTADO", "BOUNTY EXECUTED"))
+        else
+            f.line1:SetTextColor(0.95, 0.22, 0.26, 1)
+            f.line1:SetText(DS.L(titleKey) .. "  |cFFC49B3E" .. slashes .. "|r")
+        end
         f.badgeRight:SetTextColor(0.94, 0.78, 0.35, 1)
         f.badgeRight:SetText(entry.pts > 0 and ("+" .. entry.pts .. " pts") or DS.L("TYPE_" .. (entry.killType or "SOLO")))
         f.line2:SetText(string.format("|c%s%s|r %s  ->  |c%s%s|r",
@@ -363,41 +424,61 @@ function DS.Overlays.ShowKillBanner(entry, isFall)
     f._hideToken = (f._hideToken or 0) + 1
     local myToken = f._hideToken
     if _G.C_Timer and _G.C_Timer.After then
-        _G.C_Timer.After(6.5, function()
+        _G.C_Timer.After(4.5, function()
             if f._hideToken == myToken then f:Hide() end
         end)
     end
 end
 
 -- ============================================================================
--- 3. Officer Visual Broadcast / Throne Seized / New Event / SOS Banner
+-- 3. Compact Top-Center Officer Broadcast / Throne Seized / Event / SOS Banner
 -- ============================================================================
 
 local function BuildBroadcastBanner()
     if broadcastBannerFrame then return broadcastBannerFrame end
-    local f = DS.UI.CreatePanel("DreadSyndicateBroadcastBanner", _G.UIParent, 460, 108, DS.COLORS.OBSIDIAN, DS.COLORS.GOLD, 2)
-    f:SetPoint("TOP", _G.UIParent, "TOP", 0, -265)
-    f:SetFrameStrata("DIALOG")
+    local f = DS.UI.CreatePanel("DreadSyndicateBroadcastBanner", _G.UIParent, 380, 76, DS.COLORS.OBSIDIAN, DS.COLORS.GOLD, 1)
+    PositionBroadcastBanner(f)
+    f:SetFrameStrata("HIGH")
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self)
+        if _G.IsShiftKeyDown and _G.IsShiftKeyDown() then
+            self._dragging = true
+            self:StartMoving()
+        end
+    end)
+    f:SetScript("OnDragStop", function(self)
+        if self._dragging then
+            self._dragging = false
+            self:StopMovingOrSizing()
+            if DS.char then
+                local pt, _, _, x, y = self:GetPoint()
+                DS.char.broadcastPos = { point = pt or "TOP", x = x or 0, y = y or -114 }
+            end
+        end
+    end)
     f:Hide()
 
-    f.emblem = DS.UI.CreateEmblem(f, 52, false)
-    f.emblem:SetPoint("LEFT", 14, 0)
+    f.emblem = DS.UI.CreateEmblem(f, 38, false)
+    f.emblem:SetPoint("LEFT", 10, 0)
 
-    f.cat = DS.UI.CreateLabel(f, "", 10, DS.COLORS.GOLD_BRIGHT, "LEFT")
-    f.cat:SetPoint("TOPLEFT", f.emblem, "TOPRIGHT", 12, 14)
+    f.cat = DS.UI.CreateLabel(f, "", 9, DS.COLORS.GOLD_BRIGHT, "LEFT")
+    f.cat:SetPoint("TOPLEFT", f.emblem, "TOPRIGHT", 10, 10)
 
-    f.title = DS.UI.CreateLabel(f, "", 14, DS.COLORS.BONE, "LEFT")
-    f.title:SetPoint("TOPLEFT", f.cat, "BOTTOMLEFT", 0, -4)
+    f.title = DS.UI.CreateLabel(f, "", 12, DS.COLORS.BONE, "LEFT")
+    f.title:SetWidth(286)
+    f.title:SetPoint("TOPLEFT", f.cat, "BOTTOMLEFT", 0, -2)
 
-    f.body = DS.UI.CreateLabel(f, "", 11, DS.COLORS.STEEL_DIM, "LEFT")
-    f.body:SetWidth(330)
-    f.body:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -4)
+    f.body = DS.UI.CreateLabel(f, "", 10, DS.COLORS.STEEL_DIM, "LEFT")
+    f.body:SetWidth(210)
+    f.body:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -2)
 
-    f.close = DS.UI.CreateButton(f, "X", 22, 22, "ghost", function() f:Hide() end)
+    f.close = DS.UI.CreateButton(f, "X", 20, 20, "ghost", function() f:Hide() end)
     f.close:SetPoint("TOPRIGHT", -6, -6)
 
-    f.actionBtn = DS.UI.CreateButton(f, "", 120, 22, "crimson", nil)
-    f.actionBtn:SetPoint("BOTTOMRIGHT", -10, 8)
+    f.actionBtn = DS.UI.CreateButton(f, "", 96, 20, "crimson", nil)
+    f.actionBtn:SetPoint("BOTTOMRIGHT", -8, 6)
     f.actionBtn:Hide()
 
     broadcastBannerFrame = f
@@ -406,7 +487,8 @@ end
 
 function DS.Overlays.ShowBanner(catText, titleText, bodyText, borderColor, actionLabel, onAction)
     local f = BuildBroadcastBanner()
-    DS.UI.ApplyBackdrop(f, DS.COLORS.OBSIDIAN, borderColor or DS.COLORS.GOLD, 2)
+    PositionBroadcastBanner(f)
+    DS.UI.ApplyBackdrop(f, DS.COLORS.OBSIDIAN, borderColor or DS.COLORS.GOLD, 1)
     f.cat:SetText(catText or "")
     f.title:SetText(titleText or "")
     f.body:SetText(bodyText or "")
@@ -424,17 +506,23 @@ function DS.Overlays.ShowBanner(catText, titleText, bodyText, borderColor, actio
     f._tok = (f._tok or 0) + 1
     local tok = f._tok
     if _G.C_Timer and _G.C_Timer.After then
-        _G.C_Timer.After(9.0, function()
+        _G.C_Timer.After(6.0, function()
             if f._tok == tok then f:Hide() end
         end)
     end
 end
 
 -- ============================================================================
--- 4. Automatic Execution Certificate Modal (Indulgencio Diezmos Settlement)
+-- 4. Execution Certificate Modal (Gold Contracts > 0g ONLY, Combat-Safe Queue)
+--    Free 0g Vendettas NEVER pop a center modal — they use the compact top banner!
 -- ============================================================================
 
 function DS.Overlays.ShowExecutionCertificate(cert)
+    if not cert or (cert.gold or 0) <= 0 then return end
+    if IsInCombatNow() then
+        queuedCert = cert
+        return
+    end
     if not certModalFrame then
         local f = DS.UI.CreatePanel("DreadSyndicateCertModal", _G.UIParent, 460, 290, DS.COLORS.OBSIDIAN, DS.COLORS.GOLD, 2)
         f:SetPoint("CENTER")
@@ -467,18 +555,14 @@ function DS.Overlays.ShowExecutionCertificate(cert)
         12, DS.COLORS.BONE, "CENTER"))
     info:SetPoint("TOP", hdr, "BOTTOM", 0, -10)
 
-    local goldLine = ""
-    if (cert.gold or 0) > 0 then
-        if cert.isClientView then
-            goldLine = string.format("%s: |cFFC49B3E%dg|r", DS.T("Importe acordado", "Agreed bounty"), cert.gold)
-        else
-            goldLine = string.format("%s: %dg  (%s %d%%: %dg · %s: %dg)",
-                DS.T("Contrato", "Bounty"), cert.gold,
-                DS.T("Cazador", "Hunter"), cert.hunterPct or 40, cert.hunterGold or 0,
-                DS.T("Tesorería", "Treasury"), cert.treasuryGold or 0)
-        end
+    local goldLine
+    if cert.isClientView then
+        goldLine = string.format("%s: |cFFC49B3E%dg|r", DS.T("Importe acordado", "Agreed bounty"), cert.gold)
     else
-        goldLine = DS.T("VENDETTA EJECUTADA (+25 pts)", "VENDETTA EXECUTED (+25 pts)")
+        goldLine = string.format("%s: %dg  (%s %d%%: %dg · %s: %dg)",
+            DS.T("Contrato", "Bounty"), cert.gold,
+            DS.T("Cazador", "Hunter"), cert.hunterPct or 40, cert.hunterGold or 0,
+            DS.T("Tesorería", "Treasury"), cert.treasuryGold or 0)
     end
     local gLbl = track(DS.UI.CreateLabel(c, goldLine, 11, DS.COLORS.GOLD_BRIGHT, "CENTER"))
     gLbl:SetPoint("TOP", info, "BOTTOM", 0, -10)
@@ -498,10 +582,14 @@ function DS.Overlays.ShowExecutionCertificate(cert)
 end
 
 -- ============================================================================
--- 5. Dual Graduation / Ascension Ceremony (Slayer Classic & Reaper Elite)
+-- 5. Dual Graduation / Ascension Ceremony (Combat-Safe Queue)
 -- ============================================================================
 
 function DS.Overlays.ShowCeremony(data)
+    if IsInCombatNow() then
+        queuedCeremony = data
+        return
+    end
     if not ceremonyModalFrame then
         local f = DS.UI.CreatePanel("DreadSyndicateCeremonyModal", _G.UIParent, 480, 320, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON_BORDER, 1)
         f:SetPoint("CENTER")
@@ -543,6 +631,21 @@ function DS.Overlays.ShowCeremony(data)
     PlayDreadSound(isReaper and 8959 or 888)
     f:Show()
 end
+
+-- Flush any combat-queued Gold Contract Certificate or Graduation Ceremony once combat ends
+local overlayCombatFrame = _G.CreateFrame("Frame", "DreadSyndicateOverlayCombatFrame")
+overlayCombatFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+overlayCombatFrame:SetScript("OnEvent", function(_, event)
+    if event ~= "PLAYER_REGEN_ENABLED" then return end
+    if queuedCert then
+        local c = queuedCert; queuedCert = nil
+        DS.Overlays.ShowExecutionCertificate(c)
+    end
+    if queuedCeremony then
+        local g = queuedCeremony; queuedCeremony = nil
+        DS.Overlays.ShowCeremony(g)
+    end
+end)
 
 -- ============================================================================
 -- 6. 1-Click Layer Hop Invite Prompt (Plan A Client / Plan B Guildmate — ToS-safe)
@@ -735,7 +838,12 @@ end
 local function BuildMiniHUD()
     if miniHudFrame then return miniHudFrame end
     local f = DS.UI.CreatePanel("DreadSyndicateMiniHUD", _G.UIParent, 236, 32, DS.COLORS.OBSIDIAN, DS.COLORS.CRIMSON_BORDER, 1)
-    f:SetPoint("TOP", _G.UIParent, "TOP", 0, -40)
+    if DS.char and DS.char.hudPos then
+        local hp = DS.char.hudPos
+        f:SetPoint(hp.point or "TOP", _G.UIParent, hp.point or "TOP", hp.x or 0, hp.y or -6)
+    else
+        f:SetPoint("TOP", _G.UIParent, "TOP", 0, -6)
+    end
     f:SetMovable(true)
     f:EnableMouse(true)
     f:RegisterForDrag("LeftButton")
@@ -744,7 +852,7 @@ local function BuildMiniHUD()
         self:StopMovingOrSizing()
         if DS.char then
             local p, _, _, x, y = self:GetPoint()
-            DS.char.hudPos = { point = p or "TOP", x = x or 0, y = y or -40 }
+            DS.char.hudPos = { point = p or "TOP", x = x or 0, y = y or -6 }
         end
     end)
 
@@ -895,3 +1003,13 @@ DS.RegisterCallback("SOS_ALERT", function(sos)
         function() DS.Map.FocusLocation(sos.mapID, sos.x, sos.y, "SOS: " .. sos.player, false) end
     )
 end)
+
+DS.RegisterCallback("RESET_OVERLAY_POS", function()
+    if miniHudFrame then
+        miniHudFrame:ClearAllPoints()
+        miniHudFrame:SetPoint("TOP", _G.UIParent, "TOP", 0, -6)
+    end
+    if killBannerFrame then PositionKillBanner(killBannerFrame) end
+    if broadcastBannerFrame then PositionBroadcastBanner(broadcastBannerFrame) end
+end)
+

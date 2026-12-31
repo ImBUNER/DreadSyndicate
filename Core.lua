@@ -5,7 +5,7 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.19"
+DS.VERSION = "1.0.20"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
@@ -484,7 +484,9 @@ DS.DEFAULTS_CHAR = {
         role = "DPS",
         autoAccept = false,
     },
-    hudPos = { point = "TOP", x = 0, y = -110 },
+    hudPos = { point = "TOP", x = 0, y = -6 },
+    bannerPos = nil,
+    broadcastPos = nil,
 }
 
 -- ============================================================================
@@ -965,10 +967,18 @@ _G.SlashCmdList["DREADSYNDICATE"] = function(msg)
         DS.FireCallback("SHOW_GRADUATION", { name = DS.player.name, rank = "Reaper", branch = DS.char.trialBranch })
     elseif cmd == "testoath" then
         DS.FireCallback("OPEN_ONBOARDING", true)
+    elseif cmd == "resetpos" then
+        if DS.char then
+            DS.char.hudPos = { point = "TOP", x = 0, y = -6 }
+            DS.char.bannerPos = nil
+            DS.char.broadcastPos = nil
+        end
+        DS.FireCallback("RESET_OVERLAY_POS")
+        DS.Print(DS.T("Posiciones del HUD y avisos restablecidas.", "HUD and alert banner positions reset."))
     elseif cmd == "debug" then
         DS.db.config.debug = not DS.db.config.debug
         DS.Print("Debug: " .. tostring(DS.db.config.debug))
     else
-        DS.Print("/ds | /ds sos | /ds hud | /ds es | /ds en | /ds testkill | /ds testfall | /ds testslayer | /ds testreaper | /ds testoath")
+        DS.Print("/ds | /ds sos | /ds hud | /ds resetpos | /ds es | /ds en | /ds testkill | /ds testfall | /ds testslayer | /ds testreaper | /ds testoath")
     end
 end

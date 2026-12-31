@@ -5,7 +5,7 @@
 ## Notes-esES: Addon oficial PvP, Pruebas, Contratos, Capas, Battlegrounds y Salón de la Infamia para <Dread Syndicate> en WoW Forever.
 ## Notes-esMX: Addon oficial PvP, Pruebas, Contratos, Capas, Battlegrounds y Salón de la Infamia para <Dread Syndicate> en WoW Forever.
 ## Author: Discarded (Buner)
-## Version: 1.0.19
+## Version: 1.0.20
 ## IconTexture: Interface\AddOns\DreadSyndicate\Media\emblem
 ## SavedVariables: DreadSyndicateDB
 ## SavedVariablesPerCharacter: DreadSyndicateCharDB
