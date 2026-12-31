@@ -160,7 +160,7 @@ DS.LOCALES = {
     },
     HIRE_TARGET   = { ES = "Nombre exacto del objetivo (Alianza):", EN = "Exact target name (Alliance):" },
     HIRE_ZONE     = { ES = "Zona aproximada:",                      EN = "Approximate zone:" },
-    HIRE_GOLD     = { ES = "Recompensa ofrecida (oro):",            EN = "Offered reward (gold):" },
+    HIRE_GOLD     = { ES = "Oro ofrecido:",                         EN = "Gold reward:" },
     HIRE_SERVICE  = { ES = "Tipo de servicio:",                     EN = "Service type:" },
     HIRE_NOTES    = { ES = "Detalles (capa, clase, escolta...):",   EN = "Details (layer, class, escort...):" },
     HIRE_OFFICER  = { ES = "Oficial conectado (Nombre Apellido):",  EN = "Online Officer (First Last):" },

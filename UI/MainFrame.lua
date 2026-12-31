@@ -1597,18 +1597,18 @@ local function RenderPublicPortal(c, track)
 
         local l1 = track(DS.UI.CreateLabel(c, DS.L("HIRE_TARGET"), 10, DS.COLORS.BONE, "LEFT"))
         l1:SetPoint("TOPLEFT", 0, y)
-        local tIn = track(DS.UI.CreateInput(c, 300, 24, "Nombre Apellido (Alianza)"))
+        local tIn = track(DS.UI.CreateInput(c, 272, 24, "Nombre Apellido (Alianza)"))
         tIn:SetPoint("TOPLEFT", 0, y - 16)
 
         local l2 = track(DS.UI.CreateLabel(c, DS.L("HIRE_GOLD"), 10, DS.COLORS.GOLD, "LEFT"))
-        l2:SetPoint("TOPLEFT", 316, y)
-        local gIn = track(DS.UI.CreateInput(c, 110, 24, "25"))
-        gIn:SetPoint("TOPLEFT", 316, y - 16)
+        l2:SetPoint("TOPLEFT", 286, y)
+        local gIn = track(DS.UI.CreateInput(c, 104, 24, "25"))
+        gIn:SetPoint("TOPLEFT", 286, y - 16)
 
         local l3 = track(DS.UI.CreateLabel(c, DS.L("HIRE_ZONE"), 10, DS.COLORS.BONE, "LEFT"))
-        l3:SetPoint("TOPLEFT", 442, y)
-        local zIn = track(DS.UI.CreateInput(c, 174, 24, "Estepas Ardientes"))
-        zIn:SetPoint("TOPLEFT", 442, y - 16)
+        l3:SetPoint("TOPLEFT", 404, y)
+        local zIn = track(DS.UI.CreateInput(c, 212, 24, "Estepas Ardientes"))
+        zIn:SetPoint("TOPLEFT", 404, y - 16)
         y = y - 50
 
         local lOff = track(DS.UI.CreateLabel(c, DS.L("HIRE_OFFICER"), 10, DS.COLORS.GOLD, "LEFT"))

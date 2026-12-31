@@ -632,18 +632,34 @@ function DS.Command.FillMailboxFromOutbox(reqId)
     local dest, subject, body = DS.Command.BuildMailContent(item)
     if not dest then return false, "INVALID" end
 
+    local function ApplyFields()
+        if not (_G.MailFrame and _G.MailFrame:IsShown()) then return end
+        if _G.SendMailNameEditBox and _G.SendMailNameEditBox.SetText then
+            pcall(_G.SendMailNameEditBox.SetText, _G.SendMailNameEditBox, dest)
+        end
+        if _G.SendMailSubjectEditBox and _G.SendMailSubjectEditBox.SetText then
+            pcall(_G.SendMailSubjectEditBox.SetText, _G.SendMailSubjectEditBox, subject)
+        end
+        local bodyBox = _G.SendMailBodyEditBox
+            or _G.MailEditBox
+            or (_G.SendMailScrollFrame and _G.SendMailScrollFrame.GetScrollChild and _G.SendMailScrollFrame:GetScrollChild())
+        if bodyBox and bodyBox.SetText then
+            pcall(bodyBox.SetText, bodyBox, body)
+            if bodyBox.SetCursorPosition then pcall(bodyBox.SetCursorPosition, bodyBox, 0) end
+        end
+        if _G.SendMailFrame_CanSend then
+            pcall(_G.SendMailFrame_CanSend)
+        end
+    end
+
     if _G.MailFrameTab_OnClick then
         pcall(_G.MailFrameTab_OnClick, nil, 2)
     end
-    if _G.SendMailNameEditBox and _G.SendMailNameEditBox.SetText then
-        pcall(_G.SendMailNameEditBox.SetText, _G.SendMailNameEditBox, dest)
+    ApplyFields()
+    if _G.C_Timer and _G.C_Timer.After then
+        _G.C_Timer.After(0.05, ApplyFields)
     end
-    if _G.SendMailSubjectEditBox and _G.SendMailSubjectEditBox.SetText then
-        pcall(_G.SendMailSubjectEditBox.SetText, _G.SendMailSubjectEditBox, subject)
-    end
-    if _G.SendMailBodyEditBox and _G.SendMailBodyEditBox.SetText then
-        pcall(_G.SendMailBodyEditBox.SetText, _G.SendMailBodyEditBox, body)
-    end
+
     item.mailFilled = true
     DS.FireCallback("OUTBOX_UPDATED")
     return true, dest, subject
@@ -799,6 +815,8 @@ local function UpdateMailboxHelperBar()
         mailHelperBar:Show()
     end
 end
+
+DS.RegisterCallback("OUTBOX_UPDATED", UpdateMailboxHelperBar)
 
 local mailFrameEvt = _G.CreateFrame("Frame")
 mailFrameEvt:RegisterEvent("MAIL_SHOW")
