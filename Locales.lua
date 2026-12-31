@@ -163,6 +163,7 @@ DS.LOCALES = {
     HIRE_GOLD     = { ES = "Recompensa ofrecida (oro):",            EN = "Offered reward (gold):" },
     HIRE_SERVICE  = { ES = "Tipo de servicio:",                     EN = "Service type:" },
     HIRE_NOTES    = { ES = "Detalles (capa, clase, escolta...):",   EN = "Details (layer, class, escort...):" },
+    HIRE_OFFICER  = { ES = "Oficial conectado (Nombre Apellido):",  EN = "Online Officer (First Last):" },
     HIRE_SUBMIT   = { ES = "Enviar Encargo Verificado",             EN = "Send Verified Contract" },
     HIRE_PAY_NOTE = {
         ES = "Sin viajes previos al buzón: pagas en 24h tras el Certificado de Ejecución (Trade o correo a %s). Impago = Lista Negra permanente.",
@@ -171,6 +172,12 @@ DS.LOCALES = {
     APPLY_ROLE    = { ES = "Rama / Rol PvP:",                       EN = "PvP Branch / Role:" },
     APPLY_NOTE    = { ES = "Por qué quieres entrar y experiencia PvP:", EN = "Why you want to join & PvP experience:" },
     APPLY_SUBMIT  = { ES = "Enviar Postulación Verificada",         EN = "Send Verified Application" },
+    PORTAL_SENDING = { ES = "Enviando a %s... esperando confirmación...", EN = "Sending to %s... awaiting confirmation..." },
+    PORTAL_ACK_OK  = { ES = "¡Recibido por %s! Tu solicitud ya está en revisión.", EN = "Received by %s! Your submission is under review." },
+    PORTAL_TIMEOUT = {
+        ES = "Sin respuesta de %s (¿desconectado o Nombre Apellido distinto?). Prueba otro oficial conectado.",
+        EN = "No reply from %s (offline or wrong First Last name?). Try another online officer.",
+    },
 
     -- Squads & Events
     SUB_SQUADS    = { ES = "Buscador de Escuadras", EN = "Squad Finder" },

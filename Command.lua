@@ -69,12 +69,16 @@ end
 local function FindOnlineOfficerTarget()
     if DS.db and DS.db.members then
         for name, rec in pairs(DS.db.members) do
-            if rec.online and rec.rankLvl <= 2 then
+            if rec.online and rec.rankLvl and rec.rankLvl <= 2 then
                 return name
             end
         end
     end
-    return "Discarded"
+    return DS.GetGMName and DS.GetGMName() or "Discarded Namtar"
+end
+
+function DS.Command.GetDefaultOfficerTarget()
+    return FindOnlineOfficerTarget()
 end
 
 function DS.Command.SubmitPublicHire(service, target, zoneText, gold, notes, officerTarget)
@@ -86,6 +90,7 @@ function DS.Command.SubmitPublicHire(service, target, zoneText, gold, notes, off
     local dest = DS.NormalizeName(officerTarget or "")
     if dest == "" then dest = FindOnlineOfficerTarget() end
 
+    local reqId = DS.GenID("APP")
     local mapID = DS.Data.ZONE_BY_NAME[DS.Trim(zoneText or ""):lower()] or 0
     local payload = {
         "HIRE",
@@ -98,15 +103,19 @@ function DS.Command.SubmitPublicHire(service, target, zoneText, gold, notes, off
         DS.player.class,
         tostring(DS.player.level),
         tostring(DS.player.layerID or 0),
+        reqId,
     }
 
     if DS.IsMember() then
-        -- Local self-test or member submitting on behalf of client
-        DS.Command._ReceivePortalSubmission(payload, DS.player.name)
+        -- Guild member submitting on behalf of client or self-test: deliver locally + guild officers
+        DS.Command._ReceivePortalSubmission(payload, DS.player.name, "GUILD")
+        DS.Comm.SendGuild("PORTAL", payload, 3)
+        DS.FireCallback("PORTAL_DELIVERED", { reqId = reqId, officer = DS.player.name })
     else
-        DS.Comm.SendWhisper(dest, "PORTAL", payload, 5)
+        local sent = DS.Comm.SendWhisper(dest, "PORTAL", payload, 3)
+        if not sent then return false, "COOLDOWN" end
     end
-    return true, dest
+    return true, dest, reqId
 end
 
 function DS.Command.SubmitPublicApplication(branch, notes, officerTarget)
@@ -116,6 +125,7 @@ function DS.Command.SubmitPublicApplication(branch, notes, officerTarget)
     local dest = DS.NormalizeName(officerTarget or "")
     if dest == "" then dest = FindOnlineOfficerTarget() end
 
+    local reqId = DS.GenID("APP")
     local payload = {
         "APPLY",
         branch or "COMBAT",
@@ -127,26 +137,38 @@ function DS.Command.SubmitPublicApplication(branch, notes, officerTarget)
         DS.player.class,
         tostring(DS.player.level),
         tostring(DS.player.layerID or 0),
+        reqId,
     }
     if DS.IsMember() then
-        DS.Command._ReceivePortalSubmission(payload, DS.player.name)
+        DS.Command._ReceivePortalSubmission(payload, DS.player.name, "GUILD")
+        DS.Comm.SendGuild("PORTAL", payload, 3)
+        DS.FireCallback("PORTAL_DELIVERED", { reqId = reqId, officer = DS.player.name })
     else
-        DS.Comm.SendWhisper(dest, "PORTAL", payload, 5)
+        local sent = DS.Comm.SendWhisper(dest, "PORTAL", payload, 3)
+        if not sent then return false, "COOLDOWN" end
     end
-    return true, dest
+    return true, dest, reqId
 end
 
-function DS.Command._ReceivePortalSubmission(fields, sender)
-    if not DS.db then return end
+function DS.Command._ReceivePortalSubmission(fields, sender, channel)
+    if not DS.db then return false end
     sender = DS.NormalizeName(sender)
-    if sender == "" then return end
+    if sender == "" then return false end
     if DS.Bounties and DS.Bounties.IsDefaulter(sender) then
         DS.Debug("Rejected portal submission from blacklisted defaulter: " .. sender)
-        return
+        return false
+    end
+
+    local reqId = (fields[11] and fields[11] ~= "") and fields[11] or DS.GenID("APP")
+    DS.db.applications = DS.db.applications or {}
+    for i = 1, #DS.db.applications do
+        if DS.db.applications[i].id == reqId then
+            return true -- Already recorded (deduped)
+        end
     end
 
     local app = {
-        id = DS.GenID("APP"),
+        id = reqId,
         kind = fields[1] or "APPLY", -- HIRE or APPLY
         service = fields[2] or "COMBAT",
         target = fields[3] or "",
@@ -155,7 +177,7 @@ function DS.Command._ReceivePortalSubmission(fields, sender)
         gold = tonumber(fields[6]) or 0,
         notes = fields[7] or "",
         sender = sender, -- Server-verified WoW sender (cannot be anonymous)
-        senderClass = fields[8] or "WARRIOR",
+        senderClass = fields[8] or "",
         senderLevel = tonumber(fields[9]) or 60,
         layerID = tonumber(fields[10]) or 0,
         archived = false,
@@ -164,11 +186,15 @@ function DS.Command._ReceivePortalSubmission(fields, sender)
     table.insert(DS.db.applications, 1, app)
     DS.FireCallback("COMMAND_UPDATED")
     if DS.IsCommand() then
+        if DS.db.config and DS.db.config.playSounds and _G.PlaySound then
+            pcall(_G.PlaySound, 8959, "Master")
+        end
         DS.Print(DS.T(
             "Nueva solicitud verificada de " .. sender .. " en Mando & Disciplina.",
             "New verified submission from " .. sender .. " in Command & Discipline."
         ))
     end
+    return true, reqId
 end
 
 function DS.Command.ToggleArchiveApp(id)
@@ -326,9 +352,30 @@ DS.Comm.Register("BCAST", function(fields, sender)
     DS.FireCallback("COMMAND_UPDATED")
 end)
 
-DS.Comm.Register("PORTAL", function(fields, sender)
+DS.Comm.Register("PORTAL", function(fields, sender, channel)
     if not DS.IsCommand() then return end
-    DS.Command._ReceivePortalSubmission(fields, sender)
+    local ok, reqId = DS.Command._ReceivePortalSubmission(fields, sender, channel)
+    if ok and channel == "WHISPER" then
+        -- Send instant delivery ACK back to the external client
+        DS.Comm.SendWhisper(sender, "PORTAL_ACK", { reqId or "", DS.player.name })
+        -- Relay to other online Command officers via guild channel
+        local relay = {}
+        for i = 1, 11 do relay[i] = fields[i] or "" end
+        relay[12] = DS.NormalizeName(sender)
+        DS.Comm.SendGuild("PORTAL_SYNC", relay)
+    end
+end)
+
+DS.Comm.Register("PORTAL_SYNC", function(fields, sender)
+    if not DS.IsCommand() or DS.IsSamePlayer(sender, DS.player.name) then return end
+    local origSender = (fields[12] and fields[12] ~= "") and fields[12] or sender
+    DS.Command._ReceivePortalSubmission(fields, origSender, "GUILD")
+end)
+
+DS.Comm.Register("PORTAL_ACK", function(fields, sender)
+    local reqId = fields[1] or ""
+    local officer = (fields[2] and fields[2] ~= "") and DS.NormalizeName(fields[2]) or DS.NormalizeName(sender)
+    DS.FireCallback("PORTAL_DELIVERED", { reqId = reqId, officer = officer })
 end)
 
 DS.Comm.Register("GM_FB", function(fields, sender)

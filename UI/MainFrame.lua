@@ -1296,17 +1296,31 @@ end
 -- Public Portal (Outsiders: Hire the Syndicate & Apply to the Guild)
 -- ============================================================================
 
+local portalPending = nil -- { reqId = ..., dest = ..., onAck = fn, statusLbl = ... }
+
+DS.RegisterCallback("PORTAL_DELIVERED", function(info)
+    if not info then return end
+    if portalPending and (info.reqId == "" or info.reqId == portalPending.reqId) then
+        local p = portalPending
+        portalPending = nil
+        local offName = (info.officer and info.officer ~= "") and info.officer or p.dest
+        if p.onAck then pcall(p.onAck, offName) end
+        DS.Print(DS.L("PORTAL_ACK_OK", offName))
+    end
+end)
+
 local function RenderPublicPortal(c, track)
     local y = 0
+    local defaultOfficer = (DS.Command and DS.Command.GetDefaultOfficerTarget and DS.Command.GetDefaultOfficerTarget()) or "Discarded Namtar"
     if subState.publicTab == "HIRE" then
         local hdr = track(DS.UI.CreateLabel(c, DS.L("TAB_HIRE"), 15, DS.COLORS.GOLD_BRIGHT, "LEFT"))
         hdr:SetPoint("TOPLEFT", 0, y)
-        y = y - 28
+        y = y - 26
 
         local note = track(DS.UI.CreateLabel(c, DS.L("HIRE_PAY_NOTE", DS.db.config.treasurer or "Indulgencio Diezmos"), 10, DS.COLORS.STEEL_DIM, "LEFT"))
         note:SetWidth(620)
         note:SetPoint("TOPLEFT", 0, y)
-        y = y - 34
+        y = y - 30
 
         local l1 = track(DS.UI.CreateLabel(c, DS.L("HIRE_TARGET"), 11, DS.COLORS.BONE, "LEFT"))
         l1:SetPoint("TOPLEFT", 0, y)
@@ -1317,36 +1331,86 @@ local function RenderPublicPortal(c, track)
         l2:SetPoint("TOPLEFT", 320, y)
         local gIn = track(DS.UI.CreateInput(c, 120, 24, "25"))
         gIn:SetPoint("TOPLEFT", 320, y - 18)
-        y = y - 56
+        y = y - 52
 
         local l3 = track(DS.UI.CreateLabel(c, DS.L("HIRE_ZONE"), 11, DS.COLORS.BONE, "LEFT"))
         l3:SetPoint("TOPLEFT", 0, y)
         local zIn = track(DS.UI.CreateInput(c, 300, 24, "Burning Steppes / Riverglades"))
         zIn:SetPoint("TOPLEFT", 0, y - 18)
-        y = y - 56
+
+        local lOff = track(DS.UI.CreateLabel(c, DS.L("HIRE_OFFICER"), 11, DS.COLORS.GOLD, "LEFT"))
+        lOff:SetPoint("TOPLEFT", 320, y)
+        local oIn = track(DS.UI.CreateInput(c, 280, 24, defaultOfficer))
+        oIn:SetText(defaultOfficer)
+        oIn:SetPoint("TOPLEFT", 320, y - 18)
+        y = y - 52
 
         local l4 = track(DS.UI.CreateLabel(c, DS.L("HIRE_NOTES"), 11, DS.COLORS.BONE, "LEFT"))
         l4:SetPoint("TOPLEFT", 0, y)
-        local nIn = track(DS.UI.CreateInput(c, 600, 56, ""))
+        local nIn = track(DS.UI.CreateInput(c, 600, 52, ""))
         nIn:SetPoint("TOPLEFT", 0, y - 18)
-        y = y - 92
+        y = y - 82
+
+        local statusLbl = track(DS.UI.CreateLabel(c, "", 11, DS.COLORS.GOLD, "LEFT"))
+        statusLbl:SetWidth(610)
+        statusLbl:SetPoint("TOPLEFT", 0, y - 40)
 
         local subBtn = track(DS.UI.CreateButton(c, DS.L("HIRE_SUBMIT"), 240, 32, "crimson", function()
-            local ok, info = DS.Command.SubmitPublicHire("KILL", tIn:GetText(), zIn:GetText(), gIn:GetText(), nIn:GetText())
-            if ok then
-                DS.Print(DS.T("Encargo verificado enviado a " .. tostring(info) .. ".", "Verified contract sent to " .. tostring(info) .. "."))
+            local officerName = DS.Trim(oIn:GetText() or "")
+            if officerName == "" then officerName = defaultOfficer end
+            local ok, info, reqId = DS.Command.SubmitPublicHire("KILL", tIn:GetText(), zIn:GetText(), gIn:GetText(), nIn:GetText(), officerName)
+            if not ok then
+                local errMsg = (info == "EMPTY_TARGET") and DS.T("Escribe el nombre del objetivo primero.", "Enter the target name first.")
+                    or (info == "BLACKLISTED") and DS.T("Tu personaje figura en la Lista Negra del Sindicato.", "Your character is on the Syndicate Blacklist.")
+                    or DS.T("Espera unos segundos antes de volver a enviar.", "Please wait a few seconds before sending again.")
+                statusLbl:SetTextColor(unpack(DS.COLORS.CRIMSON_BRIGHT))
+                statusLbl:SetText(errMsg)
+                return
+            end
+            if DS.IsMember() then
+                statusLbl:SetTextColor(unpack(DS.COLORS.GREEN))
+                statusLbl:SetText(DS.L("PORTAL_ACK_OK", info))
                 tIn:SetText(""); nIn:SetText("")
+                return
+            end
+            statusLbl:SetTextColor(unpack(DS.COLORS.GOLD))
+            statusLbl:SetText(DS.L("PORTAL_SENDING", info))
+            portalPending = {
+                reqId = reqId,
+                dest = info,
+                onAck = function(offName)
+                    if statusLbl and statusLbl.SetText then
+                        statusLbl:SetTextColor(unpack(DS.COLORS.GREEN))
+                        statusLbl:SetText(DS.L("PORTAL_ACK_OK", offName))
+                    end
+                    if tIn and tIn.SetText then tIn:SetText("") end
+                    if nIn and nIn.SetText then nIn:SetText("") end
+                end,
+            }
+            if _G.C_Timer and _G.C_Timer.After then
+                local expectedId = reqId
+                _G.C_Timer.After(5, function()
+                    if portalPending and portalPending.reqId == expectedId then
+                        local destName = portalPending.dest
+                        portalPending = nil
+                        if statusLbl and statusLbl.SetText then
+                            statusLbl:SetTextColor(unpack(DS.COLORS.CRIMSON_BRIGHT))
+                            statusLbl:SetText(DS.L("PORTAL_TIMEOUT", destName))
+                        end
+                        DS.Print(DS.L("PORTAL_TIMEOUT", destName))
+                    end
+                end)
             end
         end))
         subBtn:SetPoint("TOPLEFT", 0, y)
     else
         -- Apply to the Guild (Ceremonial Quote + 3 Pillars + Verified Application)
-        local qBox = track(DS.UI.CreateCard(c, 632, 74, DS.COLORS.CRIMSON_BORDER))
+        local qBox = track(DS.UI.CreateCard(c, 632, 66, DS.COLORS.CRIMSON_BORDER))
         qBox:SetPoint("TOPLEFT", 0, y)
         local qTxt = DS.UI.CreateLabel(qBox, DS.L("PUBLIC_OATH_QUOTE"), 12, DS.COLORS.GOLD_BRIGHT, "CENTER")
         qTxt:SetWidth(600)
         qTxt:SetPoint("CENTER", 0, 0)
-        y = y - 86
+        y = y - 76
 
         local pillars = {
             DS.T("1. Sangre y Nivel 40+", "1. Blood & Level 40+"),
@@ -1354,12 +1418,12 @@ local function RenderPublicPortal(c, track)
             DS.T("3. Rango Slayer 100%",  "3. Slayer 100% Access"),
         }
         for i = 1, 3 do
-            local p = track(DS.UI.CreateCard(c, 204, 42, DS.COLORS.BORDER))
+            local p = track(DS.UI.CreateCard(c, 204, 38, DS.COLORS.BORDER))
             p:SetPoint("TOPLEFT", (i - 1) * 214, y)
             local pl = DS.UI.CreateLabel(p, pillars[i], 11, DS.COLORS.BONE, "CENTER")
             pl:SetPoint("CENTER", 0, 0)
         end
-        y = y - 58
+        y = y - 50
 
         local selBr = "COMBAT"
         local bC, bH
@@ -1375,19 +1439,66 @@ local function RenderPublicPortal(c, track)
             DS.UI.ApplyBackdrop(bC, DS.COLORS.OBSIDIAN_LITE, DS.COLORS.BORDER, 1)
         end))
         bH:SetPoint("LEFT", bC, "RIGHT", 8, 0)
-        y = y - 40
+        y = y - 36
+
+        local lOffA = track(DS.UI.CreateLabel(c, DS.L("HIRE_OFFICER"), 11, DS.COLORS.GOLD, "LEFT"))
+        lOffA:SetPoint("TOPLEFT", 0, y)
+        local oInA = track(DS.UI.CreateInput(c, 280, 24, defaultOfficer))
+        oInA:SetText(defaultOfficer)
+        oInA:SetPoint("TOPLEFT", 0, y - 18)
+        y = y - 50
 
         local nLbl = track(DS.UI.CreateLabel(c, DS.L("APPLY_NOTE"), 11, DS.COLORS.BONE, "LEFT"))
         nLbl:SetPoint("TOPLEFT", 0, y)
-        local nIn = track(DS.UI.CreateInput(c, 600, 66, ""))
+        local nIn = track(DS.UI.CreateInput(c, 600, 56, ""))
         nIn:SetPoint("TOPLEFT", 0, y - 18)
-        y = y - 104
+        y = y - 84
+
+        local statusLblA = track(DS.UI.CreateLabel(c, "", 11, DS.COLORS.GOLD, "LEFT"))
+        statusLblA:SetWidth(610)
+        statusLblA:SetPoint("TOPLEFT", 0, y - 40)
 
         local sendA = track(DS.UI.CreateButton(c, DS.L("APPLY_SUBMIT"), 240, 32, "crimson", function()
-            local ok, info = DS.Command.SubmitPublicApplication(selBr, nIn:GetText())
-            if ok then
-                DS.Print(DS.T("Postulación verificada enviada a " .. tostring(info) .. ".", "Verified application sent to " .. tostring(info) .. "."))
+            local officerName = DS.Trim(oInA:GetText() or "")
+            if officerName == "" then officerName = defaultOfficer end
+            local ok, info, reqId = DS.Command.SubmitPublicApplication(selBr, nIn:GetText(), officerName)
+            if not ok then
+                statusLblA:SetTextColor(unpack(DS.COLORS.CRIMSON_BRIGHT))
+                statusLblA:SetText(DS.T("Espera unos segundos antes de volver a enviar.", "Please wait a few seconds before sending again."))
+                return
+            end
+            if DS.IsMember() then
+                statusLblA:SetTextColor(unpack(DS.COLORS.GREEN))
+                statusLblA:SetText(DS.L("PORTAL_ACK_OK", info))
                 nIn:SetText("")
+                return
+            end
+            statusLblA:SetTextColor(unpack(DS.COLORS.GOLD))
+            statusLblA:SetText(DS.L("PORTAL_SENDING", info))
+            portalPending = {
+                reqId = reqId,
+                dest = info,
+                onAck = function(offName)
+                    if statusLblA and statusLblA.SetText then
+                        statusLblA:SetTextColor(unpack(DS.COLORS.GREEN))
+                        statusLblA:SetText(DS.L("PORTAL_ACK_OK", offName))
+                    end
+                    if nIn and nIn.SetText then nIn:SetText("") end
+                end,
+            }
+            if _G.C_Timer and _G.C_Timer.After then
+                local expectedId = reqId
+                _G.C_Timer.After(5, function()
+                    if portalPending and portalPending.reqId == expectedId then
+                        local destName = portalPending.dest
+                        portalPending = nil
+                        if statusLblA and statusLblA.SetText then
+                            statusLblA:SetTextColor(unpack(DS.COLORS.CRIMSON_BRIGHT))
+                            statusLblA:SetText(DS.L("PORTAL_TIMEOUT", destName))
+                        end
+                        DS.Print(DS.L("PORTAL_TIMEOUT", destName))
+                    end
+                end)
             end
         end))
         sendA:SetPoint("TOPLEFT", 0, y)
