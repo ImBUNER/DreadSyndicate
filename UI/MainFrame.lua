@@ -1264,12 +1264,20 @@ local function RenderCommand(c, track)
             local app = pageItems[i]
             local card = track(DS.UI.CreateCard(c, 632, 74, app.archived and DS.COLORS.BORDER or DS.COLORS.CRIMSON_BORDER))
             card:SetPoint("TOPLEFT", 0, y)
-            local hdr = DS.UI.CreateLabel(card, string.format("[%s] %s (Lv%d) -> %s %s",
-                app.kind, app.sender, app.senderLevel or 60, app.target ~= "" and app.target or app.service,
-                app.gold > 0 and ("· " .. app.gold .. "g") or ""), 11, DS.COLORS.BONE, "LEFT")
+            local meta = DS.Data.FormatUnitMeta(app.senderLevel, app.senderClass, app.senderRace)
+            local metaPart = (meta ~= "") and (" (" .. meta .. ")") or ""
+            local targetPart = (app.kind == "HIRE")
+                and (app.target ~= "" and app.target or app.service)
+                or  ((app.service == "HEALER") and DS.T("Sanador", "Healer") or DS.T("Combate", "Combat"))
+            local zonePart = (app.zoneText and app.zoneText ~= "") and (" · " .. app.zoneText) or ""
+            local hdr = DS.UI.CreateLabel(card, string.format("[%s] %s%s -> %s%s%s",
+                app.kind, app.sender, metaPart, targetPart,
+                app.gold > 0 and (" · " .. app.gold .. "g") or "", zonePart), 11, DS.COLORS.BONE, "LEFT")
             hdr:SetPoint("TOPLEFT", 10, -8)
+            hdr:SetWidth(612)
             local nLbl = DS.UI.CreateLabel(card, app.notes or "", 10, DS.COLORS.STEEL_DIM, "LEFT")
             nLbl:SetPoint("TOPLEFT", 10, -28)
+            nLbl:SetWidth(612)
 
             if app.kind == "HIRE" and not app.archived then
                 local pub = DS.UI.CreateButton(card, DS.T("Publicar", "Publish"), 76, 20, "gold", function() DS.Command.ApproveHireToBoard(app.id) end)

@@ -5,7 +5,7 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.29"
+DS.VERSION = "1.0.30"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
@@ -501,6 +501,7 @@ DS.DEFAULTS_CHAR = {
 DS.player = {
     name = "Unknown",
     class = "ROGUE",
+    race = "",
     level = 1,
     faction = "Horde",
     guildName = nil,
@@ -784,6 +785,13 @@ function DS.RefreshPlayerInfo()
         local _, classFile = _G.UnitClass("player")
         local c = DS.SafeStr(classFile, "")
         if c ~= "" then DS.player.class = c end
+    end
+
+    if _G.UnitRace then
+        local locRace, raceFile = _G.UnitRace("player")
+        local r = DS.SafeStr(raceFile, "")
+        if r == "" then r = DS.SafeStr(locRace, "") end
+        if r ~= "" then DS.player.race = r end
     end
 
     if _G.UnitLevel then

@@ -243,6 +243,22 @@ function DS.Command.GetOutbox()
     return DS.db.outbox
 end
 
+local function GetSafePlayerRace()
+    if DS.player and DS.player.race and DS.player.race ~= "" then
+        return DS.player.race
+    end
+    if _G.UnitRace then
+        local locRace, raceFile = _G.UnitRace("player")
+        local r = DS.SafeStr(raceFile, "")
+        if r == "" then r = DS.SafeStr(locRace, "") end
+        if r ~= "" then
+            if DS.player then DS.player.race = r end
+            return r
+        end
+    end
+    return ""
+end
+
 function DS.Command.SubmitPublicHire(service, target, zoneText, gold, notes, officerTarget)
     target = DS.NormalizeName(target)
     if target == "" then return false, "EMPTY_TARGET" end
@@ -255,6 +271,7 @@ function DS.Command.SubmitPublicHire(service, target, zoneText, gold, notes, off
 
     local reqId = DS.GenID("APP")
     local mapID = DS.Data.ZONE_BY_NAME[DS.Trim(zoneText or ""):lower()] or 0
+    local playerRace = GetSafePlayerRace()
     local payload = {
         "HIRE",
         service or "KILL",
@@ -267,6 +284,8 @@ function DS.Command.SubmitPublicHire(service, target, zoneText, gold, notes, off
         tostring(DS.player.level),
         tostring(DS.player.layerID or 0),
         reqId,
+        "",
+        playerRace,
     }
 
     if DS.IsMember() then
@@ -303,6 +322,7 @@ function DS.Command.SubmitPublicApplication(branch, notes, officerTarget)
     local primaryDest = (explicit ~= "") and explicit or ((DS.GetGMName and DS.GetGMName()) or targets[1] or "Discarded Namtar")
 
     local reqId = DS.GenID("APP")
+    local playerRace = GetSafePlayerRace()
     local payload = {
         "APPLY",
         branch or "COMBAT",
@@ -315,6 +335,8 @@ function DS.Command.SubmitPublicApplication(branch, notes, officerTarget)
         tostring(DS.player.level),
         tostring(DS.player.layerID or 0),
         reqId,
+        "",
+        playerRace,
     }
     if DS.IsMember() then
         DS.Command._ReceivePortalSubmission(payload, DS.player.name, "GUILD")
@@ -356,6 +378,7 @@ function DS.Command._ReceivePortalSubmission(fields, sender, channel)
         sender = sender, -- Server-verified WoW sender (cannot be anonymous)
         senderClass = fields[8] or "",
         senderLevel = tonumber(fields[9]) or 60,
+        senderRace = fields[13] or "",
         layerID = tonumber(fields[10]) or 0,
         archived = false,
         ts = DS.Now(),
@@ -542,6 +565,7 @@ DS.Comm.Register("PORTAL", function(fields, sender, channel)
         local relay = {}
         for i = 1, 11 do relay[i] = fields[i] or "" end
         relay[12] = DS.NormalizeName(sender)
+        relay[13] = fields[13] or ""
         DS.Comm.SendGuild("PORTAL_SYNC", relay)
     end
 end)
@@ -618,7 +642,7 @@ end)
 local function SanitizeMailField(s, maxLen)
     s = DS.SafeStr(s, "")
     -- Blizzard's mail server rejects unescaped '|' (pipe) with "Internal mail database error"
-    s = s:gsub("[\r\n|~%[%]]", " ")
+    s = s:gsub("[\r\n|]", " ")
     s = DS.Trim(s)
     if maxLen and #s > maxLen then
         s = s:sub(1, maxLen)
@@ -626,52 +650,122 @@ local function SanitizeMailField(s, maxLen)
     return s
 end
 
+local function FormatBranchForMail(branch, isES)
+    local b = DS.Trim(DS.SafeStr(branch, "COMBAT")):upper()
+    if b == "HEALER" or b == "SANADOR" then
+        return isES and "Sanador" or "Healer"
+    elseif b == "COMBAT" or b == "COMBATE" then
+        return isES and "Combate" or "Combat"
+    end
+    return DS.Trim(DS.SafeStr(branch, isES and "Combate" or "Combat"))
+end
+
+local function ParseBranchFromMail(label)
+    local low = DS.Trim(DS.SafeStr(label, "")):lower()
+    if low == "sanador" or low == "healer" then return "HEALER" end
+    if low == "combate" or low == "combat" then return "COMBAT" end
+    if low == "" then return "COMBAT" end
+    return low:upper()
+end
+
 function DS.Command.BuildMailContent(item)
     if not item or not item.payload then return nil end
     local p = item.payload
-    local kind = SanitizeMailField(p[1] or "APPLY", 12)
-    local service = SanitizeMailField(p[2] or (kind == "HIRE" and "KILL" or "COMBAT"), 16)
+    local isES = (DS.GetLang() == "ES")
+    local kind = SanitizeMailField(p[1] or "APPLY", 12):upper()
+    local service = SanitizeMailField(p[2] or (kind == "HIRE" and "KILL" or "COMBAT"), 20)
     local target = SanitizeMailField(p[3] or "", 40)
     local zone = SanitizeMailField(p[5] or "", 40)
     local gold = SanitizeMailField(p[6] or "0", 10)
-    local notes = SanitizeMailField(p[7] or "", 140)
-    local cls = SanitizeMailField(p[8] or DS.player.class, 16)
+    local notes = SanitizeMailField(p[7] or "", 180)
+    local clsToken = SanitizeMailField(p[8] or DS.player.class, 20)
     local lvl = SanitizeMailField(p[9] or tostring(DS.player.level), 6)
+    local raceToken = SanitizeMailField(p[13] or item.senderRace or GetSafePlayerRace(), 24)
+    local senderName = SanitizeMailField(item.sender or DS.player.name, 40)
     local reqId = SanitizeMailField(item.id or p[11] or DS.GenID("APP"), 32)
     local dest = DS.NormalizeName(item.dest or FindOnlineOfficerTarget())
 
-    local subject = (kind == "HIRE")
-        and ("[DS-HIRE] " .. (target ~= "" and target or "Contrato"))
-        or  ("[DS-APPLY] " .. service)
-    if #subject > 60 then subject = subject:sub(1, 60) end
+    local clsDisplay = (DS.Data and DS.Data.GetClassName and DS.Data.GetClassName(clsToken)) or clsToken
+    if clsDisplay == "" then clsDisplay = clsToken end
+    local raceDisplay = (DS.Data and DS.Data.GetRaceName and DS.Data.GetRaceName(raceToken)) or raceToken
+    local branchDisplay = FormatBranchForMail(service, isES)
 
-    local lines = {}
+    local subject
     if kind == "HIRE" then
-        lines[#lines + 1] = "=== DREAD SYNDICATE - CONTRATO OFFLINE ==="
-        lines[#lines + 1] = "Objetivo: " .. target
-        lines[#lines + 1] = "Recompensa: " .. gold .. "g"
-        if zone ~= "" then lines[#lines + 1] = "Zona: " .. zone end
-        if notes ~= "" then lines[#lines + 1] = "Notas: " .. notes end
+        subject = "[DS-HIRE] " .. (target ~= "" and target or (isES and "Contrato" or "Contract"))
     else
-        lines[#lines + 1] = "=== DREAD SYNDICATE - POSTULACION OFFLINE ==="
-        lines[#lines + 1] = "Rama PvP: " .. service
-        if notes ~= "" then lines[#lines + 1] = "Mensaje: " .. notes end
+        subject = "[DS-APPLY] " .. branchDisplay
     end
-    lines[#lines + 1] = ""
-    -- Use '~' delimiter (NEVER '|', which triggers WoW "Internal mail database error")
-    local tagLine = "[DS~v1~" .. table.concat({
-        reqId, kind, service, target, gold, zone, cls, lvl, notes
-    }, "~") .. "]"
-    lines[#lines + 1] = tagLine
+    subject = SanitizeMailField(subject, 60)
 
-    local body = table.concat(lines, "\n")
+    local function AssembleBody(noteText)
+        local lines = {}
+        lines[#lines + 1] = "DREAD SYNDICATE"
+        if kind == "HIRE" then
+            lines[#lines + 1] = isES and "Encargo de contrato" or "Bounty Contract"
+            lines[#lines + 1] = ""
+            if senderName ~= "" then
+                lines[#lines + 1] = (isES and "Cliente: " or "Client: ") .. senderName
+            end
+            if lvl ~= "" then
+                lines[#lines + 1] = (isES and "Nivel: " or "Level: ") .. lvl
+            end
+            if clsDisplay ~= "" then
+                lines[#lines + 1] = (isES and "Clase: " or "Class: ") .. clsDisplay
+            end
+            if raceDisplay ~= "" then
+                lines[#lines + 1] = (isES and "Raza: " or "Race: ") .. raceDisplay
+            end
+            lines[#lines + 1] = ""
+            lines[#lines + 1] = (isES and "Objetivo: " or "Target: ") .. target
+            lines[#lines + 1] = (isES and "Oro ofrecido: " or "Gold reward: ") .. gold .. "g"
+            if zone ~= "" then
+                lines[#lines + 1] = (isES and "Zona: " or "Zone: ") .. zone
+            end
+            if noteText ~= "" then
+                lines[#lines + 1] = ""
+                lines[#lines + 1] = isES and "Detalles:" or "Details:"
+                lines[#lines + 1] = noteText
+            end
+        else
+            lines[#lines + 1] = isES and "Solicitud de ingreso" or "Guild Application"
+            lines[#lines + 1] = ""
+            if senderName ~= "" then
+                lines[#lines + 1] = (isES and "Solicitante: " or "Applicant: ") .. senderName
+            end
+            if lvl ~= "" then
+                lines[#lines + 1] = (isES and "Nivel: " or "Level: ") .. lvl
+            end
+            if clsDisplay ~= "" then
+                lines[#lines + 1] = (isES and "Clase: " or "Class: ") .. clsDisplay
+            end
+            if raceDisplay ~= "" then
+                lines[#lines + 1] = (isES and "Raza: " or "Race: ") .. raceDisplay
+            end
+            lines[#lines + 1] = (isES and "Rama PvP: " or "PvP Branch: ") .. branchDisplay
+            if noteText ~= "" then
+                lines[#lines + 1] = ""
+                lines[#lines + 1] = isES and "Mensaje:" or "Message:"
+                lines[#lines + 1] = noteText
+            end
+        end
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = "Ref: " .. reqId
+        return table.concat(lines, "\n")
+    end
+
+    local body = AssembleBody(notes)
+    if #body > 450 and notes ~= "" then
+        local baseLen = #AssembleBody("")
+        local avail = 450 - baseLen - 16
+        if avail > 12 then
+            body = AssembleBody(notes:sub(1, avail) .. "...")
+        else
+            body = AssembleBody("")
+        end
+    end
     if #body > 450 then
-        -- Trim human-readable preview first while preserving intact machine tag
-        local shortHeader = (kind == "HIRE")
-            and ("DREAD SYNDICATE - CONTRATO: " .. target .. " (" .. gold .. "g)")
-            or  ("DREAD SYNDICATE - POSTULACION: " .. service)
-        body = shortHeader .. "\n\n" .. tagLine
-        if #body > 450 then body = body:sub(1, 450) end
+        body = body:sub(1, 450)
     end
     return dest, subject, body
 end
@@ -683,10 +777,10 @@ function DS.Command.ParseMailToPayload(subject, body, mailSender)
     if not isHire and not isApply then return nil end
 
     local text = DS.SafeStr(body, "")
+    -- 1) Backwards-compatible parser for legacy [DS~v1~...] or [DS|v1|...] mails already in mailbox
     local sepChar = "~"
     local tag = text:match("%[DS~v1~([^%]]+)%]")
     if not tag then
-        -- Backwards-compatible fallback for any legacy pipe-delimited test payload
         tag = text:match("%[DS|v1|([^%]]+)%]")
         sepChar = "|"
     end
@@ -711,20 +805,89 @@ function DS.Command.ParseMailToPayload(subject, body, mailSender)
         local cls     = parts[7] or ""
         local lvl     = parts[8] or "60"
         local notes   = parts[9] or ""
+        local race    = parts[10] or ""
         local mapID   = DS.Data.ZONE_BY_NAME[DS.Trim(zone):lower()] or 0
         return {
-            kind, service, target, tostring(mapID), zone, gold, notes, cls, lvl, "0", reqId
+            kind, service, target, tostring(mapID), zone, gold, notes, cls, lvl, "0", reqId, "", race
         }
     end
 
-    -- Fallback if a player typed [DS-HIRE] / [DS-APPLY] manually
+    -- 2) Clean human-readable parchment format (ES & EN, v1.0.30+)
     local kind = isHire and "HIRE" or "APPLY"
+    local service = isHire and "KILL" or ParseBranchFromMail(DS.Trim(subj:sub(11)))
     local target = isHire and DS.Trim(subj:sub(10)) or ""
-    local service = isHire and "KILL" or (DS.Trim(subj:sub(11)) ~= "" and DS.Trim(subj:sub(11)) or "COMBAT")
+    local zone, gold, cls, race, lvl, reqId = "", "0", "", "", "60", ""
+    local notesLines = {}
+    local inNotes = false
+    local matchedFields = 0
+
+    local norm = text:gsub("\r\n", "\n"):gsub("\r", "\n")
+    for rawLine in (norm .. "\n"):gmatch("([^\n]*)\n") do
+        local line = DS.Trim(rawLine)
+        local key, val = line:match("^([^:]+):%s*(.*)$")
+        local lowKey = key and DS.Trim(key):lower() or nil
+
+        if lowKey == "ref" then
+            inNotes = false
+            if val ~= "" then reqId = val end
+            matchedFields = matchedFields + 1
+        elseif inNotes then
+            if line == "" then
+                inNotes = false
+            else
+                notesLines[#notesLines + 1] = line
+            end
+        elseif lowKey then
+            val = DS.Trim(val or "")
+            if lowKey == "nivel" or lowKey == "level" then
+                local n = val:match("(%d+)")
+                if n then lvl = n end
+                matchedFields = matchedFields + 1
+            elseif lowKey == "clase" or lowKey == "class" then
+                cls = (DS.Data and DS.Data.FindClassToken) and DS.Data.FindClassToken(val) or val:upper()
+                matchedFields = matchedFields + 1
+            elseif lowKey == "raza" or lowKey == "race" then
+                race = (DS.Data and DS.Data.FindRaceToken) and DS.Data.FindRaceToken(val) or val
+                matchedFields = matchedFields + 1
+            elseif lowKey == "rama pvp" or lowKey == "pvp branch" then
+                service = ParseBranchFromMail(val)
+                matchedFields = matchedFields + 1
+            elseif lowKey == "objetivo" or lowKey == "target" then
+                if val ~= "" then target = val end
+                matchedFields = matchedFields + 1
+            elseif lowKey == "oro ofrecido" or lowKey == "recompensa" or lowKey == "gold reward" or lowKey == "reward" then
+                local g = val:match("(%d+)")
+                if g then gold = g end
+                matchedFields = matchedFields + 1
+            elseif lowKey == "zona" or lowKey == "zone" then
+                zone = val
+                matchedFields = matchedFields + 1
+            elseif lowKey == "mensaje" or lowKey == "message" or lowKey == "detalles" or lowKey == "details" or lowKey == "notas" or lowKey == "notes" then
+                inNotes = true
+                if val ~= "" then notesLines[#notesLines + 1] = val end
+                matchedFields = matchedFields + 1
+            elseif lowKey == "solicitante" or lowKey == "applicant" or lowKey == "cliente" or lowKey == "client" then
+                matchedFields = matchedFields + 1
+            end
+        end
+    end
+
+    if matchedFields > 0 then
+        local notes = DS.Trim(table.concat(notesLines, " "))
+        if reqId == "" then
+            reqId = "MAIL-" .. DS.NormalizeName(mailSender or ""):gsub("%s+", "") .. "-" .. tostring(#subj) .. "-" .. tostring(#notes)
+        end
+        local mapID = DS.Data.ZONE_BY_NAME[DS.Trim(zone):lower()] or 0
+        return {
+            kind, service, target, tostring(mapID), zone, gold, notes, cls, lvl, "0", reqId, "", race
+        }
+    end
+
+    -- 3) Freeform fallback if a player typed [DS-HIRE] / [DS-APPLY] manually
     local cleanNotes = DS.Trim(text:gsub("[\r\n]+", " "))
-    local reqId = "MAIL-" .. DS.NormalizeName(mailSender or ""):gsub("%s+", "") .. "-" .. tostring(#subj) .. "-" .. tostring(#cleanNotes)
+    local fallbackId = "MAIL-" .. DS.NormalizeName(mailSender or ""):gsub("%s+", "") .. "-" .. tostring(#subj) .. "-" .. tostring(#cleanNotes)
     return {
-        kind, service, target, "0", "", "0", cleanNotes, "", "60", "0", reqId
+        kind, service, target, "0", "", "0", cleanNotes, "", "60", "0", fallbackId, "", ""
     }
 end
 
@@ -812,6 +975,7 @@ function DS.Command.ScanMailboxForPortalItems()
                                 local relay = {}
                                 for k = 1, 11 do relay[k] = payload[k] or "" end
                                 relay[12] = cleanSender
+                                relay[13] = payload[13] or ""
                                 DS.Comm.SendGuild("PORTAL_SYNC", relay)
                             end
                         end
@@ -853,6 +1017,7 @@ function DS.Command.ProcessAccountOutbox()
                 local relay = {}
                 for k = 1, 11 do relay[k] = item.payload[k] or "" end
                 relay[12] = origSender
+                relay[13] = item.payload[13] or ""
                 DS.Comm.SendGuild("PORTAL_SYNC", relay)
                 table.remove(DS.db.outbox, i)
                 delivered = delivered + 1

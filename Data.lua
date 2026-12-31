@@ -181,6 +181,41 @@ function DS.Data.GetRaceName(raceFile)
     return DS.SafeStr(raceFile, "")
 end
 
+local function FoldAccents(s)
+    s = DS.Trim(DS.SafeStr(s, "")):lower()
+    s = s:gsub("á", "a"):gsub("é", "e"):gsub("í", "i"):gsub("ó", "o"):gsub("ú", "u")
+    s = s:gsub("Á", "a"):gsub("É", "e"):gsub("Í", "i"):gsub("Ó", "o"):gsub("Ú", "u")
+    return s
+end
+
+function DS.Data.FindClassToken(label)
+    local raw = DS.Trim(DS.SafeStr(label, ""))
+    if raw == "" then return "" end
+    local up = raw:upper()
+    if DS.Data.CLASSES[up] then return up end
+    local target = FoldAccents(raw)
+    for tok, info in pairs(DS.Data.CLASSES) do
+        if FoldAccents(info.es) == target or FoldAccents(info.en) == target then
+            return tok
+        end
+    end
+    return up
+end
+
+function DS.Data.FindRaceToken(label)
+    local raw = DS.Trim(DS.SafeStr(label, ""))
+    if raw == "" then return "" end
+    local compact = raw:gsub("[%s%-_]+", ""):upper()
+    if DS.Data.RACES[compact] then return compact end
+    local target = FoldAccents(raw)
+    for tok, info in pairs(DS.Data.RACES) do
+        if FoldAccents(info.es) == target or FoldAccents(info.en) == target then
+            return tok
+        end
+    end
+    return raw
+end
+
 function DS.Data.FormatUnitMeta(level, classFile, raceFile)
     local parts = {}
     local lvl = tonumber(level) or 0
