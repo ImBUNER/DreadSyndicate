@@ -157,8 +157,20 @@ function DS.Command.SubmitPublicHire(service, target, zoneText, gold, notes, off
         DS.Comm.SendGuild("PORTAL", payload, 3)
         DS.FireCallback("PORTAL_DELIVERED", { reqId = reqId, officer = DS.player.name })
     else
-        -- Always save to persistent Outbox so nothing is EVER lost even if entire guild is offline
+        -- Always save to persistent Outbox + Client Contract History
         EnqueueOutbox(reqId, dest, payload, DS.player.name)
+        if DS.Bounties and DS.Bounties.RecordClientContract then
+            DS.Bounties.RecordClientContract({
+                reqId = reqId,
+                target = target,
+                gold = math.max(0, math.floor(tonumber(gold) or 0)),
+                zoneText = DS.SafeStr(zoneText, ""),
+                mapID = mapID,
+                notes = DS.SafeStr(notes, ""),
+                officer = dest,
+                status = "QUEUED",
+            })
+        end
         DS.Comm.SendWhisper(dest, "PORTAL", payload, 2)
     end
     return true, dest, reqId
@@ -273,11 +285,13 @@ function DS.Command.ApproveHireToBoard(id)
         local app = DS.db.applications[i]
         if app.id == id and app.kind == "HIRE" then
             local b = DS.Bounties.PublishContract({
+                reqId = app.id,
                 target = app.target,
                 client = app.sender,
                 service = app.service,
                 gold = app.gold,
                 mapID = app.mapID,
+                zoneText = app.zoneText,
                 layerID = app.layerID,
                 notes = app.notes,
             })
@@ -423,6 +437,9 @@ DS.Comm.Register("PORTAL_ACK", function(fields, sender)
     local officer = (fields[2] and fields[2] ~= "") and DS.NormalizeName(fields[2]) or DS.NormalizeName(sender)
     if reqId ~= "" then
         DS.Command.RemoveFromOutbox(reqId)
+        if DS.Bounties and DS.Bounties.UpdateClientContractOnAck then
+            DS.Bounties.UpdateClientContractOnAck(reqId, officer)
+        end
     end
     DS.FireCallback("PORTAL_DELIVERED", { reqId = reqId, officer = officer })
 end)

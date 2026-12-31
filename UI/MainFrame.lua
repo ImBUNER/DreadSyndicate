@@ -9,14 +9,14 @@ local activeTab = "OVERVIEW"
 local subState = {
     overviewMode = "PROSPECT", -- PROSPECT or REAPER
     ledgerPage = 1, ledgerFilter = "ALL", ledgerSearch = "",
-    bountyPage = 1, bountyFilter = "ALL", bountyMinGold = "", bountySearch = "",
+    bountyPage = 1, bountyFilter = "ALL", bountyHistMode = "ALL", bountyMinGold = "", bountySearch = "",
     bgPage = 1, bgFilter = "ALL", bgSearch = "",
     opsSub = "SQUADS", opsPage = 1,
     mapPage = 1, mapSort = "ZONE", mapSearch = "", mapLegendOpen = false,
     rankPage = 1,
     infamyPage = 1, infamyCat = "ALL",
     cmdSub = "INBOX", cmdPage = 1, auditFilter = "ALL", gmFolder = "ACTIVE", gmCat = "ALL",
-    publicTab = "HIRE",
+    publicTab = "HIRE", clientHistPage = 1,
     showGuide = false,
 }
 
@@ -388,41 +388,84 @@ end
 -- View 3: Bounties & Vendetta (2x2 Paginated Grid, Free Min Gold, 40/60/70, Plan A/B)
 -- ============================================================================
 
+local function FormatPaymentPill(pStat, gold)
+    if (tonumber(gold) or 0) <= 0 or pStat == "NA" then return "" end
+    if pStat == "PAID" then
+        return "  |cFF4ADE80[" .. DS.T("PAGADO", "PAID") .. "]|r"
+    elseif pStat == "UNPAID" then
+        return "  |cFFE03540[" .. DS.T("IMPAGO", "UNPAID") .. "]|r"
+    else
+        return "  |cFFF0C759[" .. DS.T("PAGO PEND.", "PAY PENDING") .. "]|r"
+    end
+end
+
+local function CreateMiniKPI(parent, w, h, topColor, title, value, subText)
+    local box = _G.CreateFrame("Frame", nil, parent)
+    box:SetSize(w, h)
+    local bg = box:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetTexture(DS.MEDIA.FLAT)
+    bg:SetVertexColor(0.08, 0.07, 0.09, 0.90)
+    local bar = box:CreateTexture(nil, "ARTWORK")
+    bar:SetPoint("TOPLEFT", 0, 0); bar:SetPoint("TOPRIGHT", 0, 0); bar:SetHeight(2)
+    bar:SetTexture(DS.MEDIA.FLAT)
+    local tc = topColor or DS.COLORS.GOLD
+    bar:SetVertexColor(tc[1], tc[2], tc[3], 0.95)
+    local tLbl = DS.UI.CreateLabel(box, title, 9, DS.COLORS.STEEL_DIM, "LEFT")
+    tLbl:SetPoint("TOPLEFT", 8, -6)
+    local vLbl = DS.UI.CreateLabel(box, value, 12, tc, "LEFT")
+    vLbl:SetPoint("TOPLEFT", 8, -19)
+    if subText and subText ~= "" then
+        local sLbl = DS.UI.CreateLabel(box, subText, 9, DS.COLORS.STEEL_DIM, "LEFT")
+        sLbl:SetPoint("TOPLEFT", 8, -34)
+    end
+    return box
+end
+
 local function RenderBounties(c, track)
     local y = RenderTabGuide(c, track, "BOUNTIES", 0)
-    if subState.bountyFilter ~= "BOUNTY" and subState.bountyFilter ~= "VENDETTA" then
+    if subState.bountyFilter ~= "BOUNTY" and subState.bountyFilter ~= "VENDETTA" and subState.bountyFilter ~= "HISTORY" then
         subState.bountyFilter = "BOUNTY"
     end
 
     if DS.Bounties and DS.Bounties.DeduplicateVendettas then DS.Bounties.DeduplicateVendettas() end
-    -- Count active contracts vs vendettas for subtab badges
-    local cntBnt, cntVend = 0, 0
+    -- Count active contracts, vendettas, and executed history for subtab badges
+    local cntBnt, cntVend, cntHist = 0, 0, 0
     for i = 1, #DS.db.bounties do
         local b = DS.db.bounties[i]
         if b.status == "ACTIVE" then
             if b.kind == "BOUNTY" then cntBnt = cntBnt + 1 else cntVend = cntVend + 1 end
+        elseif b.status == "EXECUTED" then
+            cntHist = cntHist + 1
         end
     end
 
-    -- Row 1: Dedicated Subtabs — Gold Contracts vs Open-Season Vendettas (48h)
+    -- Row 1: Dedicated Subtabs — Gold Contracts, Open-Season Vendettas (48h), and Completed History
     local tabB = track(DS.UI.CreateButton(c,
-        DS.T("Contratos de Oro (" .. cntBnt .. ")", "Gold Contracts (" .. cntBnt .. ")"),
-        190, 26, subState.bountyFilter == "BOUNTY" and "gold" or "ghost", function()
+        DS.T("Contratos Oro (" .. cntBnt .. ")", "Gold Contracts (" .. cntBnt .. ")"),
+        156, 26, subState.bountyFilter == "BOUNTY" and "gold" or "ghost", function()
             subState.bountyFilter = "BOUNTY"; subState.bountyPage = 1; DS.MainFrame.Refresh()
         end))
     tabB:SetPoint("TOPLEFT", 0, y)
 
     local tabV = track(DS.UI.CreateButton(c,
-        "Vendettas 48h (" .. cntVend .. ")",
-        168, 26, subState.bountyFilter == "VENDETTA" and "crimson" or "ghost", function()
+        "Vendettas (" .. cntVend .. ")",
+        130, 26, subState.bountyFilter == "VENDETTA" and "crimson" or "ghost", function()
             subState.bountyFilter = "VENDETTA"; subState.bountyPage = 1; DS.MainFrame.Refresh()
         end))
-    tabV:SetPoint("LEFT", tabB, "RIGHT", 8, 0)
+    tabV:SetPoint("LEFT", tabB, "RIGHT", 6, 0)
+
+    local tabH = track(DS.UI.CreateButton(c,
+        DS.T("Historial (" .. cntHist .. ")", "History (" .. cntHist .. ")"),
+        122, 26, subState.bountyFilter == "HISTORY" and "gold" or "ghost", function()
+            subState.bountyFilter = "HISTORY"; subState.bountyPage = 1; DS.MainFrame.Refresh()
+        end))
+    tabH:SetPoint("LEFT", tabV, "RIGHT", 6, 0)
 
     -- Manual Weekly Vendetta Quick Button (uses full First+Surname, enemy players only)
     local quota, rem = DS.Bounties.GetWeeklyVendettaInfo()
     local qText = (quota == nil) and "∞" or (rem .. "/" .. quota)
-    local vBtn = track(DS.UI.CreateButton(c, "+ Vendetta (" .. qText .. ")", 142, 26, "gold", function()
+    local vBtn = track(DS.UI.CreateButton(c, "+ Vendetta (" .. qText .. ")", 136, 26, "gold", function()
         local isPlayer = _G.UnitExists and _G.UnitIsPlayer and DS.SafeBool(_G.UnitIsPlayer("target"), false)
         local isEnemy = _G.UnitIsEnemy and DS.SafeBool(_G.UnitIsEnemy("player", "target"), false)
         local target = (isPlayer and isEnemy) and DS.GetUnitFullName("target") or ""
@@ -432,12 +475,12 @@ local function RenderBounties(c, track)
         end
         local tClass, tRace = "", ""
         if _G.UnitClass then
-            local _, c = _G.UnitClass("target")
-            tClass = DS.SafeStr(c, "")
+            local _, cl = _G.UnitClass("target")
+            tClass = DS.SafeStr(cl, "")
         end
         if _G.UnitRace then
-            local _, r = _G.UnitRace("target")
-            tRace = DS.SafeStr(r, "")
+            local _, rc = _G.UnitRace("target")
+            tRace = DS.SafeStr(rc, "")
         end
         local tLvl = _G.UnitLevel and DS.SafeNum(_G.UnitLevel("target"), 60) or 60
         if tLvl < 0 then tLvl = 60 end
@@ -465,6 +508,121 @@ local function RenderBounties(c, track)
         if _G.GameTooltip then _G.GameTooltip:Hide() end
     end)
     y = y - 34
+
+    -- ========================================================================
+    -- Subtab 3: Guild Contract History, Analytics & Payment Control
+    -- ========================================================================
+    if subState.bountyFilter == "HISTORY" then
+        local hModes = {
+            { id = "ALL",      lbl = DS.T("Todos", "All"),          w = 64 },
+            { id = "MINE",     lbl = DS.T("Míos", "Mine"),          w = 64 },
+            { id = "BOUNTY",   lbl = DS.T("Oro", "Gold"),           w = 64 },
+            { id = "VENDETTA", lbl = "Vendettas",                   w = 88 },
+        }
+        local fx = 0
+        for i = 1, #hModes do
+            local hm = hModes[i]
+            local fb = track(DS.UI.CreateButton(c, hm.lbl, hm.w, 22, subState.bountyHistMode == hm.id and "crimson" or "ghost", function()
+                subState.bountyHistMode = hm.id; subState.bountyPage = 1; DS.MainFrame.Refresh()
+            end))
+            fb:SetPoint("TOPLEFT", fx, y)
+            fx = fx + hm.w + 6
+        end
+
+        local hSearch = track(DS.UI.CreateInput(c, 220, 22, DS.L("SEARCH")))
+        hSearch:SetPoint("TOPRIGHT", 0, y)
+        hSearch:SetText(subState.bountySearch)
+        hSearch._onChange = function(t) subState.bountySearch = t end
+        hSearch._onSubmit = function(t) subState.bountySearch = t; subState.bountyPage = 1; DS.MainFrame.Refresh() end
+        y = y - 30
+
+        local st = DS.Bounties.GetGuildHistoryAnalytics(subState.bountyHistMode, subState.bountySearch)
+        local kpiW = 152
+        local avgStr = (st.avgDurationSec > 0) and DS.FormatDuration(st.avgDurationSec) or "—"
+        local fastShort = (st.fastestHunter ~= "") and (st.fastestHunter:match("^([^%s]+)") or st.fastestHunter) or ""
+        local fastStr = (st.fastestSec > 0) and DS.FormatDuration(st.fastestSec) or "—"
+        local goldMain = (subState.bountyHistMode == "MINE") and (st.myGold .. "g") or (st.totalGold .. "g")
+        local goldSub = DS.T("Pag: " .. st.paidGold .. "g · Pend: " .. st.pendingGold .. "g", "Paid: " .. st.paidGold .. "g · Pend: " .. st.pendingGold .. "g")
+
+        local k1 = track(CreateMiniKPI(c, kpiW, 48, DS.COLORS.BONE, DS.T("COMPLETADOS", "COMPLETED"), tostring(st.count), DS.T("Ejecuciones verificadas", "Verified executions")))
+        k1:SetPoint("TOPLEFT", 0, y)
+        local k2 = track(CreateMiniKPI(c, kpiW, 48, DS.COLORS.GOLD_BRIGHT, DS.T("TIEMPO MEDIO", "AVG TIME"), avgStr, DS.T("Desde encargo a baja", "Contract to kill")))
+        k2:SetPoint("TOPLEFT", (kpiW + 8) * 1, y)
+        local k3 = track(CreateMiniKPI(c, kpiW, 48, DS.COLORS.GREEN, DS.T("RÉCORD VELOCIDAD", "FASTEST KILL"), fastStr, fastShort))
+        k3:SetPoint("TOPLEFT", (kpiW + 8) * 2, y)
+        local k4 = track(CreateMiniKPI(c, kpiW, 48, DS.COLORS.GOLD, (subState.bountyHistMode == "MINE") and DS.T("TU ORO GANADO", "YOUR EARNED GOLD") or DS.T("ORO / PAGOS", "GOLD / PAYMENTS"), goldMain, goldSub))
+        k4:SetPoint("TOPLEFT", (kpiW + 8) * 3, y)
+        y = y - 56
+
+        local pageItems, curP, totP = DS.UI.Paginate(st.items, subState.bountyPage, 4)
+        subState.bountyPage = curP
+        if #pageItems == 0 then
+            local empty = track(DS.UI.CreateLabel(c, DS.T("Aún no hay contratos completados con estos filtros.", "No completed contracts matching these filters yet."), 12, DS.COLORS.STEEL_DIM, "CENTER"))
+            empty:SetPoint("CENTER", 0, -20)
+        else
+            for idx = 1, #pageItems do
+                local b = pageItems[idx]
+                local isBnt = (b.kind == "BOUNTY")
+                local card = track(DS.UI.CreateCard(c, 632, 64, isBnt and DS.COLORS.GOLD or DS.COLORS.BORDER))
+                card:SetPoint("TOPLEFT", 0, y)
+
+                local tag = isBnt
+                    and ("|cFFF0C759[" .. DS.T("CONTRATO", "BOUNTY") .. " " .. (b.gold or 0) .. "g]|r")
+                    or  "|cFFE03540[VENDETTA]|r"
+                local dur = tonumber(b.durationSec) or ((b.executedAt and b.createdAt) and math.max(1, b.executedAt - b.createdAt) or 0)
+                local durTxt = (dur > 0) and ("  |cFF8E8A84·  " .. DS.T("Tardó ", "Took ") .. DS.FormatDuration(dur) .. "|r") or ""
+                local payPill = isBnt and FormatPaymentPill(b.paymentStatus or "PENDING", b.gold) or ""
+
+                local line1 = DS.UI.CreateLabel(card,
+                    string.format("%s  |c%s%s|r%s%s", tag, DS.Data.GetClassHex(b.targetClass), b.target or "", durTxt, payPill),
+                    11, DS.COLORS.BONE, "LEFT")
+                line1:SetPoint("TOPLEFT", 10, -8)
+
+                local ago = DS.UI.CreateLabel(card, DS.FormatTimeAgo(b.executedAt or b.createdAt), 10, DS.COLORS.STEEL_DIM, "RIGHT")
+                ago:SetPoint("TOPRIGHT", -10, -8)
+
+                local duoTag = b.executedDuo and " (Dúo)" or ""
+                local zName = DS.Data.GetZoneName(b.mapID, b.zoneText)
+                local splitTxt = ""
+                if isBnt and (b.gold or 0) > 0 then
+                    local hG = tonumber(b.hunterGold)
+                    local tG = tonumber(b.treasuryGold)
+                    if not hG then hG, tG = DS.Bounties.GetSplit(b.gold, DS.player.rankLvl) end
+                    splitTxt = string.format("  ·  |cFFC49B3E%dg / %dg|r", hG, tG or 0)
+                end
+                local line2 = DS.UI.CreateLabel(card,
+                    string.format("%s: |cFFD8D2C5%s%s|r  ·  %s: %s  ·  %s%s",
+                        DS.T("Cazador", "Hunter"), b.executedBy or "—", duoTag,
+                        DS.T("Cliente", "Client"), b.client or "—",
+                        zName, splitTxt),
+                    10, DS.COLORS.STEEL_DIM, "LEFT")
+                line2:SetPoint("TOPLEFT", 10, -34)
+
+                -- Command-only 1-click Payment Control on executed Gold Contracts
+                if DS.IsCommand() and isBnt and (b.gold or 0) > 0 then
+                    local pStat = b.paymentStatus or "PENDING"
+                    if pStat == "PENDING" then
+                        local unpBtn = DS.UI.CreateButton(card, DS.T("Impago", "Unpaid"), 64, 20, "crimson", function()
+                            DS.Bounties.SetPaymentStatus(b.id, "UNPAID")
+                        end)
+                        unpBtn:SetPoint("BOTTOMRIGHT", -8, 8)
+                        local paidBtn = DS.UI.CreateButton(card, DS.T("Pagado", "Paid"), 64, 20, "gold", function()
+                            DS.Bounties.SetPaymentStatus(b.id, "PAID")
+                        end)
+                        paidBtn:SetPoint("RIGHT", unpBtn, "LEFT", -6, 0)
+                    else
+                        local revBtn = DS.UI.CreateButton(card, DS.T("Pendiente", "Set Pending"), 84, 20, "ghost", function()
+                            DS.Bounties.SetPaymentStatus(b.id, "PENDING")
+                        end)
+                        revBtn:SetPoint("BOTTOMRIGHT", -8, 8)
+                    end
+                end
+                y = y - 70
+            end
+        end
+        AddPaginator(c, track, curP, totP, function(p) subState.bountyPage = p; DS.MainFrame.Refresh() end)
+        return
+    end
 
     -- Row 2: Search + (Min Gold only on Contracts | Open-Season Note on Vendettas)
     local isVend = (subState.bountyFilter == "VENDETTA")
@@ -1526,6 +1684,126 @@ local function RenderPublicPortal(c, track)
         end))
         subBtn:SetPoint("TOPLEFT", 0, y)
         mailBtn:SetPoint("LEFT", subBtn, "RIGHT", 10, 0)
+    elseif subState.publicTab == "HISTORY" then
+        -- ====================================================================
+        -- External Client: My Contracts History, Speed Analytics & Payments
+        -- ====================================================================
+        local st = DS.Bounties and DS.Bounties.GetClientAnalytics and DS.Bounties.GetClientAnalytics()
+            or { total = 0, executed = 0, active = 0, expired = 0, successPct = 0, avgDurationSec = 0, fastestSec = 0, totalGold = 0, paidGold = 0, pendingGold = 0, unpaidGold = 0 }
+        local list = DS.Bounties and DS.Bounties.GetClientContracts and DS.Bounties.GetClientContracts() or {}
+
+        local hdr = track(DS.UI.CreateLabel(c, DS.T("MIS CONTRATOS Y ANALÍTICA", "MY CONTRACTS & ANALYTICS"), 14, DS.COLORS.GOLD_BRIGHT, "LEFT"))
+        hdr:SetPoint("TOPLEFT", 0, y)
+        local hdrSub = track(DS.UI.CreateLabel(c,
+            DS.T("Seguimiento en vivo, tiempos de caza y control de pagos con <Dread Syndicate>.",
+                 "Live status tracking, hunt durations & payment status with <Dread Syndicate>."),
+            10, DS.COLORS.STEEL_DIM, "LEFT"))
+        hdrSub:SetPoint("TOPLEFT", 0, y - 18)
+        y = y - 38
+
+        -- 4 Sleek KPI Cards (fit cleanly inside W=616: 4 x 148 + 3 x 8 = 616)
+        local kw = 148
+        local avgStr = (st.avgDurationSec > 0) and DS.FormatDuration(st.avgDurationSec) or "—"
+        local fastStr = (st.fastestSec > 0) and (DS.T("Récord: ", "Best: ") .. DS.FormatDuration(st.fastestSec)) or DS.T("Sin ejecuciones", "No kills yet")
+        local compVal = string.format("%d / %d (%d%%)", st.executed, st.total, st.successPct)
+        local compSub = DS.T("Activos: " .. st.active .. " · Exp.: " .. st.expired, "Active: " .. st.active .. " · Exp.: " .. st.expired)
+        local payVal = DS.T("Pag: " .. st.paidGold .. "g", "Paid: " .. st.paidGold .. "g")
+        local paySub = DS.T("Pend: " .. st.pendingGold .. "g", "Pend: " .. st.pendingGold .. "g") .. ((st.unpaidGold > 0) and (" · Imp: " .. st.unpaidGold .. "g") or "")
+
+        local k1 = track(CreateMiniKPI(c, kw, 48, DS.COLORS.GREEN, DS.T("CUMPLIDOS", "COMPLETED"), compVal, compSub))
+        k1:SetPoint("TOPLEFT", 0, y)
+        local k2 = track(CreateMiniKPI(c, kw, 48, DS.COLORS.GOLD_BRIGHT, DS.T("TIEMPO MEDIO", "AVG HUNT TIME"), avgStr, fastStr))
+        k2:SetPoint("TOPLEFT", (kw + 8) * 1, y)
+        local k3 = track(CreateMiniKPI(c, kw, 48, DS.COLORS.GOLD, DS.T("ORO INVERTIDO", "GOLD INVESTED"), st.totalGold .. "g", DS.T("Contratos ejecutados", "Executed contracts")))
+        k3:SetPoint("TOPLEFT", (kw + 8) * 2, y)
+        local k4 = track(CreateMiniKPI(c, kw, 48, st.pendingGold > 0 and DS.COLORS.GOLD_BRIGHT or DS.COLORS.BONE, DS.T("ESTADO DE PAGOS", "PAYMENTS"), payVal, paySub))
+        k4:SetPoint("TOPLEFT", (kw + 8) * 3, y)
+        y = y - 58
+
+        local pageItems, curP, totP = DS.UI.Paginate(list, subState.clientHistPage or 1, 4)
+        subState.clientHistPage = curP
+
+        if #pageItems == 0 then
+            local emptyBox = track(CreateAccentInfoBlock(c, W, 92, DS.COLORS.GOLD))
+            emptyBox:SetPoint("TOPLEFT", 0, y - 10)
+            local e1 = DS.UI.CreateLabel(emptyBox, DS.T("Todavía no has encargado ningún contrato.", "You haven't commissioned any contracts yet."), 12, DS.COLORS.BONE, "CENTER")
+            e1:SetPoint("TOP", 0, -24)
+            local e2 = DS.UI.CreateLabel(emptyBox, DS.T("Cuando envíes un contrato desde 'Contratar al Sindicato', aquí verás su estado, verdugo, duración y pagos.", "When you send a contract from 'Hire the Syndicate', you'll track its status, hunter, duration & payments here."), 10, DS.COLORS.STEEL_DIM, "CENTER")
+            e2:SetWidth(W - 40)
+            e2:SetPoint("TOP", 0, -48)
+        else
+            local STATUS_META = {
+                QUEUED   = { hex = "FFC49B3E", es = "EN COLA",    en = "QUEUED"   },
+                RECEIVED = { hex = "FF60A5FA", es = "RECIBIDO",   en = "RECEIVED" },
+                HUNTING  = { hex = "FFE03540", es = "EN CAZA",    en = "HUNTING"  },
+                EXECUTED = { hex = "FF4ADE80", es = "EJECUTADO",  en = "EXECUTED" },
+                EXPIRED  = { hex = "FF8E8A84", es = "EXPIRADO",   en = "EXPIRED"  },
+            }
+            for idx = 1, #pageItems do
+                local item = pageItems[idx]
+                local sm = STATUS_META[item.status] or STATUS_META.QUEUED
+                local stTag = "|c" .. sm.hex .. "[" .. (DS.GetLang() == "ES" and sm.es or sm.en) .. "]|r"
+                local payPill = (item.status == "EXECUTED") and FormatPaymentPill(item.paymentStatus or "PENDING", item.gold) or ""
+                local card = track(DS.UI.CreateCard(c, W, 72, item.status == "EXECUTED" and DS.COLORS.GOLD or DS.COLORS.BORDER))
+                card:SetPoint("TOPLEFT", 0, y)
+
+                local l1 = DS.UI.CreateLabel(card,
+                    string.format("%s  |cFFF0C759%s|r  ·  |cFFC49B3E%dg|r%s", stTag, item.target or "—", item.gold or 0, payPill),
+                    11, DS.COLORS.BONE, "LEFT")
+                l1:SetPoint("TOPLEFT", 10, -9)
+
+                local ago = DS.UI.CreateLabel(card, DS.FormatTimeAgo(item.executedAt > 0 and item.executedAt or item.createdAt), 10, DS.COLORS.STEEL_DIM, "RIGHT")
+                ago:SetPoint("TOPRIGHT", -10, -9)
+
+                local zName = DS.Data.GetZoneName(item.mapID, item.zoneText)
+                if item.status == "EXECUTED" then
+                    local dur = tonumber(item.durationSec) or ((item.executedAt > 0 and item.createdAt > 0) and math.max(1, item.executedAt - item.createdAt) or 0)
+                    local durStr = (dur > 0) and DS.FormatDuration(dur) or "—"
+                    local l2 = DS.UI.CreateLabel(card,
+                        string.format("%s: |cFFD8D2C5%s|r  ·  %s: %s  ·  %s: |cFFF0C759%s|r",
+                            DS.T("Verdugo", "Slayer"), item.executedBy or "—",
+                            DS.T("Zona", "Zone"), zName,
+                            DS.T("Tardó", "Time"), durStr),
+                        10, DS.COLORS.STEEL_DIM, "LEFT")
+                    l2:SetPoint("TOPLEFT", 10, -32)
+
+                    local l3 = DS.UI.CreateLabel(card,
+                        DS.T("Tesorero de pago: ", "Payment Treasurer: ") .. "|cFFC49B3E" .. (item.treasurer or "Indulgencio Diezmos") .. "|r",
+                        9, DS.COLORS.STEEL_DIM, "LEFT")
+                    l3:SetPoint("TOPLEFT", 10, -51)
+
+                    local certBtn = DS.UI.CreateButton(card, DS.T("Ver Certificado", "Certificate"), 114, 22, "gold", function()
+                        DS.FireCallback("EXECUTION_CERTIFICATE", {
+                            id = item.bountyId ~= "" and item.bountyId or item.reqId,
+                            kind = "BOUNTY",
+                            target = item.target or "",
+                            killer = item.executedBy or "",
+                            gold = item.gold or 0,
+                            treasurer = item.treasurer or "Indulgencio Diezmos",
+                            mapID = item.mapID or 0,
+                            durationSec = dur,
+                            isClientView = true,
+                            ts = item.executedAt or item.createdAt,
+                        })
+                    end)
+                    certBtn:SetPoint("BOTTOMRIGHT", -10, 10)
+                else
+                    local l2 = DS.UI.CreateLabel(card,
+                        string.format("%s: |cFFD8D2C5%s|r  ·  %s: %s",
+                            DS.T("Oficial", "Officer"), item.officer ~= "" and item.officer or defaultOfficer,
+                            DS.T("Zona", "Zone"), zName),
+                        10, DS.COLORS.STEEL_DIM, "LEFT")
+                    l2:SetPoint("TOPLEFT", 10, -32)
+                    if item.notes and item.notes ~= "" then
+                        local l3 = DS.UI.CreateLabel(card, item.notes, 9, DS.COLORS.STEEL_DIM, "LEFT")
+                        l3:SetWidth(W - 24)
+                        l3:SetPoint("TOPLEFT", 10, -50)
+                    end
+                end
+                y = y - 78
+            end
+        end
+        AddPaginator(c, track, curP, totP, function(p) subState.clientHistPage = p; DS.MainFrame.Refresh() end)
     else
         -- ====================================================================
         -- Apply to the Guild — High-Craft Recruitment Dossier (Fits 616x502!)
@@ -1828,9 +2106,12 @@ function DS.MainFrame.Refresh()
         discBtn.label:ClearAllPoints()
         discBtn.label:SetPoint("LEFT", dIcon, "RIGHT", 6, 0)
     else
+        local clCnt = (DS.Bounties and DS.Bounties.GetClientContracts and #DS.Bounties.GetClientContracts()) or 0
+        local histLbl = DS.T("Mis Contratos", "My Contracts") .. (clCnt > 0 and (" (" .. clCnt .. ")") or "")
         local pTabs = {
-            { id = "HIRE",  lbl = DS.L("TAB_HIRE") },
-            { id = "APPLY", lbl = DS.L("TAB_APPLY") },
+            { id = "HIRE",    lbl = DS.L("TAB_HIRE") },
+            { id = "HISTORY", lbl = histLbl },
+            { id = "APPLY",   lbl = DS.L("TAB_APPLY") },
         }
         for i = 1, #pTabs do
             local pt = pTabs[i]

@@ -5,7 +5,7 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.23"
+DS.VERSION = "1.0.24"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
@@ -242,8 +242,10 @@ function DS.FormatDuration(seconds)
         return string.format("%dd %dh", d, h)
     elseif h > 0 then
         return string.format("%dh %dm", h, m)
+    elseif m > 0 then
+        return string.format("%dm", m)
     else
-        return string.format("%dm", math.max(1, m))
+        return string.format("%ds", math.max(1, seconds))
     end
 end
 
@@ -436,6 +438,7 @@ DS.DEFAULTS_GLOBAL = {
     broadcasts = {},    -- officer broadcast history
     applications = {},  -- incoming public portal apps & hire requests
     outbox = {},        -- persistent offline queue for external portal submissions
+    clientContracts = {}, -- external client personal contract history & analytics
     auditAlerts = {},   -- anti-fraud & addon audit entries
     gmInbox = {},       -- private GM Vault (Discarded / Dread Lord only)
     infamy = {},        -- 9 Hall of Infamy titles + reign histories

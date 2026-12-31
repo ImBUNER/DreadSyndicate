@@ -296,9 +296,11 @@ function DS.Bounties.PublishContract(data)
 
     local entry = {
         id = DS.GenID("BNT"),
+        reqId = data.reqId or "",
         kind = "BOUNTY",
         service = data.service or "KILL",
         status = "ACTIVE",
+        paymentStatus = "NA",
         target = targetName,
         targetClass = data.targetClass or "",
         targetLevel = tonumber(data.targetLevel) or 60,
@@ -307,6 +309,7 @@ function DS.Bounties.PublishContract(data)
         client = clientName,
         postedBy = DS.player.name,
         mapID = tonumber(data.mapID) or 0,
+        zoneText = DS.SafeStr(data.zoneText, ""),
         x = tonumber(data.x) or 0,
         y = tonumber(data.y) or 0,
         layerID = tonumber(data.layerID) or 0,
@@ -320,8 +323,14 @@ function DS.Bounties.PublishContract(data)
     DS.Comm.SendGuild("BNT_ADD", {
         entry.id, "BOUNTY", entry.service, entry.target, entry.targetClass, tostring(entry.targetLevel),
         tostring(entry.gold), entry.client, entry.postedBy, tostring(entry.mapID), tostring(entry.x), tostring(entry.y),
-        tostring(entry.layerID), entry.notes, entry.targetRace,
+        tostring(entry.layerID), entry.notes, entry.targetRace, entry.reqId,
     })
+    -- Notify external client that their contract is now live & being hunted
+    if clientName ~= "" and not DS.IsSamePlayer(clientName, DS.player.name) then
+        DS.Comm.SendWhisper(clientName, "BNT_APR", {
+            entry.id, entry.reqId or "", entry.target, tostring(entry.gold), DS.player.name,
+        })
+    end
     DS.FireCallback("BOUNTIES_UPDATED")
     return entry
 end
@@ -495,8 +504,13 @@ function DS.Bounties.CompleteTarget(bountyId, killerName, isDuo, mapID, x, y)
     entry.mapID = mapID or entry.mapID
     entry.x = x or entry.x
     entry.y = y or entry.y
+    entry.durationSec = math.max(1, (entry.executedAt or DS.Now()) - (entry.createdAt or DS.Now()))
+    entry.paymentStatus = (entry.kind == "BOUNTY" and (entry.gold or 0) > 0) and "PENDING" or "NA"
 
     local hunterGold, treasuryGold, pct = DS.Bounties.GetSplit(entry.gold or 0, DS.player.rankLvl)
+    entry.hunterGold = hunterGold
+    entry.treasuryGold = treasuryGold
+    entry.hunterPct = pct
     local treasurer = (DS.db.config and DS.db.config.treasurer) or "Indulgencio Diezmos"
 
     if entry.kind == "BOUNTY" and (entry.gold or 0) > 0 then
@@ -513,6 +527,7 @@ function DS.Bounties.CompleteTarget(bountyId, killerName, isDuo, mapID, x, y)
 
     local cert = {
         id = entry.id,
+        reqId = entry.reqId or "",
         kind = entry.kind,
         target = entry.target,
         killer = entry.executedBy,
@@ -526,6 +541,8 @@ function DS.Bounties.CompleteTarget(bountyId, killerName, isDuo, mapID, x, y)
         mapID = entry.mapID,
         x = entry.x,
         y = entry.y,
+        durationSec = entry.durationSec,
+        paymentStatus = entry.paymentStatus,
         ts = entry.executedAt,
     }
 
@@ -533,10 +550,12 @@ function DS.Bounties.CompleteTarget(bountyId, killerName, isDuo, mapID, x, y)
     DS.Comm.SendGuild("BNT_EXE", {
         entry.id, entry.executedBy, tostring(entry.gold or 0), tostring(treasuryGold),
         entry.client or "", treasurer, tostring(entry.mapID or 0), tostring(entry.x or 0), tostring(entry.y or 0),
+        tostring(entry.durationSec or 0), tostring(hunterGold), entry.executedDuo and "1" or "0",
     })
-    if entry.kind == "BOUNTY" and entry.client and entry.client ~= "" and entry.client ~= DS.player.name then
+    if entry.kind == "BOUNTY" and entry.client and entry.client ~= "" and not DS.IsSamePlayer(entry.client, DS.player.name) then
         DS.Comm.SendWhisper(entry.client, "CERT_CL", {
-            entry.id, entry.target, entry.executedBy, tostring(entry.gold or 0), treasurer, tostring(entry.mapID or 0),
+            entry.id, entry.target, entry.executedBy, tostring(entry.gold or 0), treasurer,
+            tostring(entry.mapID or 0), tostring(entry.durationSec or 0), entry.reqId or "",
         })
     end
 
@@ -725,15 +744,268 @@ DS.Comm.Register("BNT_SPT", function(fields, sender)
     end
 end)
 
+-- ============================================================================
+-- Payment Control (PAID / PENDING / UNPAID) & Client/Guild Contract Analytics
+-- ============================================================================
+
+function DS.Bounties.SetPaymentStatus(bountyId, status)
+    if not DS.IsCommand() or not DS.db then return false end
+    if status ~= "PAID" and status ~= "PENDING" and status ~= "UNPAID" then return false end
+    local entry = nil
+    for i = 1, #DS.db.bounties do
+        if DS.db.bounties[i].id == bountyId then entry = DS.db.bounties[i]; break end
+    end
+    if not entry or entry.kind ~= "BOUNTY" or (entry.gold or 0) <= 0 then return false end
+
+    local prevStatus = entry.paymentStatus or "PENDING"
+    entry.paymentStatus = status
+    entry.paidAt = (status == "PAID") and DS.Now() or 0
+    entry.paidMarkedBy = DS.player.name
+
+    -- Update client reputation automatically
+    local clientName = DS.NormalizeName(entry.client or "")
+    if clientName ~= "" then
+        local rec = DS.db.clients[clientName] or { status = "NEW", paidCount = 0, totalGold = 0 }
+        if status == "PAID" and prevStatus ~= "PAID" then
+            rec.paidCount = (rec.paidCount or 0) + 1
+            rec.totalGold = (rec.totalGold or 0) + (entry.gold or 0)
+            if rec.status ~= "DEFAULTER" then rec.status = "VERIFIED" end
+        elseif status == "UNPAID" then
+            rec.status = "DEFAULTER"
+            rec.flaggedAt = DS.Now()
+            rec.flaggedBy = DS.player.name
+        end
+        DS.db.clients[clientName] = rec
+    end
+
+    DS.Comm.SendGuild("BNT_PAY", { entry.id, status, DS.player.name, tostring(entry.paidAt or 0) })
+    if clientName ~= "" and not DS.IsSamePlayer(clientName, DS.player.name) then
+        DS.Comm.SendWhisper(clientName, "PAY_CL", {
+            entry.id, entry.reqId or "", entry.target or "", status, DS.player.name,
+        })
+    end
+
+    DS.FireCallback("BOUNTIES_UPDATED")
+    DS.FireCallback("COMMAND_UPDATED")
+    return true
+end
+
+function DS.Bounties.RecordClientContract(data)
+    if not DS.db or not data then return nil end
+    DS.db.clientContracts = DS.db.clientContracts or {}
+    local reqId = data.reqId or DS.GenID("CL")
+    for i = 1, #DS.db.clientContracts do
+        if DS.db.clientContracts[i].reqId == reqId then
+            return DS.db.clientContracts[i]
+        end
+    end
+    local rec = {
+        reqId = reqId,
+        bountyId = data.bountyId or "",
+        target = DS.NormalizeName(data.target or ""),
+        gold = math.max(0, math.floor(tonumber(data.gold) or 0)),
+        zoneText = DS.SafeStr(data.zoneText, ""),
+        mapID = tonumber(data.mapID) or 0,
+        notes = DS.SafeStr(data.notes, ""),
+        officer = DS.NormalizeName(data.officer or ""),
+        status = data.status or "QUEUED", -- QUEUED | RECEIVED | HUNTING | EXECUTED | EXPIRED
+        paymentStatus = "NA",              -- NA | PENDING | PAID | UNPAID
+        createdAt = data.createdAt or DS.Now(),
+        approvedAt = 0,
+        executedAt = 0,
+        executedBy = "",
+        durationSec = 0,
+        treasurer = (DS.db.config and DS.db.config.treasurer) or "Indulgencio Diezmos",
+        paidAt = 0,
+    }
+    table.insert(DS.db.clientContracts, 1, rec)
+    while #DS.db.clientContracts > 60 do table.remove(DS.db.clientContracts) end
+    DS.FireCallback("BOUNTIES_UPDATED")
+    return rec
+end
+
+local function FindClientContract(bountyId, reqId, targetName)
+    if not DS.db or not DS.db.clientContracts then return nil end
+    for i = 1, #DS.db.clientContracts do
+        local c = DS.db.clientContracts[i]
+        if (bountyId and bountyId ~= "" and c.bountyId == bountyId)
+            or (reqId and reqId ~= "" and c.reqId == reqId) then
+            return c
+        end
+    end
+    if targetName and targetName ~= "" then
+        for i = 1, #DS.db.clientContracts do
+            local c = DS.db.clientContracts[i]
+            if c.status ~= "EXECUTED" and c.status ~= "EXPIRED" and DS.IsSamePlayer(c.target, targetName) then
+                return c
+            end
+        end
+    end
+    return nil
+end
+
+function DS.Bounties.UpdateClientContractOnAck(reqId, officer)
+    if not DS.db or not DS.db.clientContracts then return false end
+    local c = FindClientContract("", reqId, "")
+    if c and c.status == "QUEUED" then
+        c.status = "RECEIVED"
+        if officer and officer ~= "" then c.officer = DS.NormalizeName(officer) end
+        DS.FireCallback("BOUNTIES_UPDATED")
+        return true
+    end
+    return false
+end
+
+function DS.Bounties.GetClientContracts()
+    if not DS.db then return {} end
+    DS.db.clientContracts = DS.db.clientContracts or {}
+    local now = DS.Now()
+    for i = 1, #DS.db.clientContracts do
+        local c = DS.db.clientContracts[i]
+        if (c.status == "HUNTING" or c.status == "RECEIVED") and c.createdAt and (now - c.createdAt) > (48 * 3600) then
+            c.status = "EXPIRED"
+        end
+    end
+    return DS.db.clientContracts
+end
+
+function DS.Bounties.GetClientAnalytics()
+    local list = DS.Bounties.GetClientContracts()
+    local st = {
+        total = #list,
+        executed = 0,
+        active = 0,
+        expired = 0,
+        successPct = 0,
+        avgDurationSec = 0,
+        fastestSec = 0,
+        totalGold = 0,
+        paidGold = 0,
+        pendingGold = 0,
+        unpaidGold = 0,
+    }
+    local durSum, durCnt = 0, 0
+    for i = 1, #list do
+        local c = list[i]
+        local g = tonumber(c.gold) or 0
+        if c.status == "EXECUTED" then
+            st.executed = st.executed + 1
+            st.totalGold = st.totalGold + g
+            local pStat = c.paymentStatus or (g > 0 and "PENDING" or "NA")
+            if pStat == "PAID" then st.paidGold = st.paidGold + g
+            elseif pStat == "UNPAID" then st.unpaidGold = st.unpaidGold + g
+            elseif pStat == "PENDING" then st.pendingGold = st.pendingGold + g end
+            local dur = tonumber(c.durationSec) or 0
+            if dur <= 0 and (c.executedAt or 0) > 0 and (c.createdAt or 0) > 0 then
+                dur = math.max(1, c.executedAt - c.createdAt)
+            end
+            if dur > 0 then
+                durSum = durSum + dur
+                durCnt = durCnt + 1
+                if st.fastestSec == 0 or dur < st.fastestSec then st.fastestSec = dur end
+            end
+        elseif c.status == "EXPIRED" then
+            st.expired = st.expired + 1
+        else
+            st.active = st.active + 1
+        end
+    end
+    local resolved = st.executed + st.expired
+    if resolved > 0 then
+        st.successPct = math.floor((st.executed / resolved) * 100 + 0.5)
+    elseif st.executed > 0 then
+        st.successPct = 100
+    end
+    if durCnt > 0 then
+        st.avgDurationSec = math.floor(durSum / durCnt + 0.5)
+    end
+    return st
+end
+
+function DS.Bounties.GetGuildHistoryAnalytics(filterMode, searchQuery)
+    local st = {
+        items = {},
+        count = 0,
+        avgDurationSec = 0,
+        fastestSec = 0,
+        fastestHunter = "",
+        totalGold = 0,
+        myGold = 0,
+        paidGold = 0,
+        pendingGold = 0,
+        unpaidGold = 0,
+    }
+    if not DS.db or not DS.db.bounties then return st end
+    local q = DS.Trim(searchQuery or ""):lower()
+    local durSum, durCnt = 0, 0
+
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b.status == "EXECUTED" then
+            local okMode = (filterMode == "ALL")
+                or (filterMode == "MINE" and DS.IsSamePlayer(b.executedBy or "", DS.player.name))
+                or (filterMode == "BOUNTY" and b.kind == "BOUNTY")
+                or (filterMode == "VENDETTA" and b.kind == "VENDETTA")
+            local okQ = (q == "")
+                or (b.target or ""):lower():find(q, 1, true)
+                or (b.executedBy or ""):lower():find(q, 1, true)
+                or (b.client or ""):lower():find(q, 1, true)
+                or DS.Data.ZoneMatchesSearch(b.mapID, b.zoneText or "", q)
+            if okMode and okQ then
+                st.items[#st.items + 1] = b
+                st.count = st.count + 1
+                local dur = tonumber(b.durationSec) or 0
+                if dur <= 0 and (b.executedAt or 0) > 0 and (b.createdAt or 0) > 0 then
+                    dur = math.max(1, b.executedAt - b.createdAt)
+                end
+                if dur > 0 then
+                    durSum = durSum + dur
+                    durCnt = durCnt + 1
+                    if st.fastestSec == 0 or dur < st.fastestSec then
+                        st.fastestSec = dur
+                        st.fastestHunter = b.executedBy or ""
+                    end
+                end
+                if b.kind == "BOUNTY" and (b.gold or 0) > 0 then
+                    local g = b.gold or 0
+                    st.totalGold = st.totalGold + g
+                    local pStat = b.paymentStatus or "PENDING"
+                    if pStat == "PAID" then st.paidGold = st.paidGold + g
+                    elseif pStat == "UNPAID" then st.unpaidGold = st.unpaidGold + g
+                    else st.pendingGold = st.pendingGold + g end
+                    if DS.IsSamePlayer(b.executedBy or "", DS.player.name) then
+                        local hG = tonumber(b.hunterGold)
+                        if not hG then hG = DS.Bounties.GetSplit(g, DS.player.rankLvl) end
+                        st.myGold = st.myGold + hG
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(st.items, function(a, b) return (a.executedAt or 0) > (b.executedAt or 0) end)
+    if durCnt > 0 then st.avgDurationSec = math.floor(durSum / durCnt + 0.5) end
+    return st
+end
+
 DS.Comm.Register("BNT_EXE", function(fields, sender)
-    if not DS.db or sender == DS.player.name then return end
+    if not DS.db or DS.IsSamePlayer(sender, DS.player.name) then return end
     local id, killer, gold = fields[1], fields[2] or sender, tonumber(fields[3]) or 0
+    local treasGold = tonumber(fields[4]) or 0
+    local durSec = tonumber(fields[10]) or 0
+    local huntGold = tonumber(fields[11]) or math.max(0, gold - treasGold)
+    local isDuo = (fields[12] == "1")
     for i = 1, #DS.db.bounties do
         local b = DS.db.bounties[i]
         if b.id == id then
             b.status = "EXECUTED"
             b.executedBy = killer
             b.executedAt = DS.Now()
+            b.executedDuo = isDuo
+            b.durationSec = (durSec > 0) and durSec or math.max(1, b.executedAt - (b.createdAt or b.executedAt))
+            b.hunterGold = huntGold
+            b.treasuryGold = treasGold
+            b.paymentStatus = (b.kind == "BOUNTY" and gold > 0) and "PENDING" or "NA"
             break
         end
     end
@@ -744,7 +1016,49 @@ DS.Comm.Register("BNT_EXE", function(fields, sender)
     DS.FireCallback("BOUNTIES_UPDATED")
 end)
 
--- External Client receives Plan A layer invite prompt or Execution Certificate
+DS.Comm.Register("BNT_PAY", function(fields, sender)
+    if not DS.db or DS.IsSamePlayer(sender, DS.player.name) then return end
+    local id, status, by, paidAt = fields[1], fields[2], fields[3] or sender, tonumber(fields[4]) or 0
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b.id == id then
+            b.paymentStatus = status
+            b.paidAt = paidAt
+            b.paidMarkedBy = by
+            break
+        end
+    end
+    DS.FireCallback("BOUNTIES_UPDATED")
+end)
+
+-- External Client receives contract approval (HUNTING), Plan A layer prompt, Certificate, or Payment update
+DS.Comm.Register("BNT_APR", function(fields, sender)
+    if not DS.db then return end
+    local bountyId, reqId, target, gold, officer = fields[1] or "", fields[2] or "", fields[3] or "", tonumber(fields[4]) or 0, fields[5] or sender
+    local c = FindClientContract(bountyId, reqId, target)
+    if not c then
+        c = DS.Bounties.RecordClientContract({
+            reqId = (reqId ~= "" and reqId or DS.GenID("CL")),
+            bountyId = bountyId,
+            target = target,
+            gold = gold,
+            officer = officer,
+            status = "HUNTING",
+        })
+    end
+    if c then
+        c.bountyId = bountyId
+        c.status = "HUNTING"
+        c.approvedAt = DS.Now()
+        if officer ~= "" then c.officer = DS.NormalizeName(officer) end
+        DS.Print(DS.T(
+            "¡Contrato aprobado! El Sindicato ya está cazando a " .. (c.target or target) .. ".",
+            "Contract approved! The Syndicate is now hunting " .. (c.target or target) .. "."
+        ))
+        DS.FireCallback("BOUNTIES_UPDATED")
+    end
+end)
+
 DS.Comm.Register("LAY_REQ", function(fields, sender)
     DS.FireCallback("LAYER_INVITE_PROMPT", {
         bountyId = fields[1],
@@ -771,17 +1085,70 @@ DS.Comm.Register("LAY_GLD", function(fields, sender)
 end)
 
 DS.Comm.Register("CERT_CL", function(fields, sender)
+    local bountyId = fields[1] or ""
+    local target = fields[2] or ""
+    local killer = fields[3] or sender
+    local gold = tonumber(fields[4]) or 0
+    local treasurer = fields[5] or "Indulgencio Diezmos"
+    local mapID = tonumber(fields[6]) or 0
+    local durSec = tonumber(fields[7]) or 0
+    local reqId = fields[8] or ""
+    local now = DS.Now()
+
+    if DS.db then
+        local c = FindClientContract(bountyId, reqId, target)
+        if not c then
+            c = DS.Bounties.RecordClientContract({
+                reqId = (reqId ~= "" and reqId or DS.GenID("CL")),
+                bountyId = bountyId,
+                target = target,
+                gold = gold,
+                mapID = mapID,
+                status = "EXECUTED",
+            })
+        end
+        if c then
+            c.bountyId = bountyId
+            c.status = "EXECUTED"
+            c.executedBy = DS.NormalizeName(killer)
+            c.executedAt = now
+            c.mapID = (mapID > 0) and mapID or c.mapID
+            c.treasurer = treasurer
+            c.durationSec = (durSec > 0) and durSec or math.max(1, now - (c.createdAt or now))
+            c.paymentStatus = (gold > 0) and "PENDING" or "NA"
+            DS.FireCallback("BOUNTIES_UPDATED")
+        end
+    end
+
     DS.FireCallback("EXECUTION_CERTIFICATE", {
-        id = fields[1],
+        id = bountyId,
         kind = "BOUNTY",
-        target = fields[2] or "",
-        killer = fields[3] or sender,
-        gold = tonumber(fields[4]) or 0,
-        treasurer = fields[5] or "Indulgencio Diezmos",
-        mapID = tonumber(fields[6]) or 0,
+        target = target,
+        killer = killer,
+        gold = gold,
+        treasurer = treasurer,
+        mapID = mapID,
+        durationSec = durSec,
         isClientView = true,
-        ts = DS.Now(),
+        ts = now,
     })
+end)
+
+DS.Comm.Register("PAY_CL", function(fields, sender)
+    if not DS.db then return end
+    local bountyId, reqId, target, status = fields[1] or "", fields[2] or "", fields[3] or "", fields[4] or "PAID"
+    local c = FindClientContract(bountyId, reqId, target)
+    if c then
+        c.paymentStatus = status
+        c.paidAt = (status == "PAID") and DS.Now() or 0
+        DS.FireCallback("BOUNTIES_UPDATED")
+        if status == "PAID" then
+            DS.Print(DS.T(
+                "Pago confirmado por el Sindicato para el contrato sobre " .. (c.target or target) .. ".",
+                "Payment confirmed by the Syndicate for the contract on " .. (c.target or target) .. "."
+            ))
+        end
+    end
 end)
 
 DS.Comm.Register("CL_STAT", function(fields)
