@@ -1013,3 +1013,71 @@ DS.RegisterCallback("RESET_OVERLAY_POS", function()
     if broadcastBannerFrame then PositionBroadcastBanner(broadcastBannerFrame) end
 end)
 
+-- ============================================================================
+-- 9. Spy-Style Target Sighting Alert + Native GameTooltip Marked Badge (Slayer+ Only)
+-- ============================================================================
+
+DS.RegisterCallback("TARGET_SPOTTED_ALERT", function(info)
+    if not DS.IsSlayerOrHigher() or not info or not info.entry then return end
+    local b = info.entry
+    local isBounty = (b.kind == "BOUNTY")
+    local tagStr = isBounty
+        and (DS.T("CONTRATO", "BOUNTY") .. ((b.gold or 0) > 0 and (" " .. b.gold .. "g") or ""))
+        or  DS.T("VENDETTA 48H (+25 pts)", "VENDETTA 48H (+25 pts)")
+
+    local catLine = info.isLocal
+        and (DS.T("OBJETIVO AVISTADO CERCA · ", "TARGET SPOTTED NEARBY · ") .. tagStr)
+        or  (DS.T("AVISTADO POR " .. (info.spotter or "") .. " · ", "SPOTTED BY " .. (info.spotter or "") .. " · ") .. tagStr)
+
+    local meta = DS.Data.FormatUnitMeta(b.targetLevel, b.targetClass, b.targetRace)
+    local titleLine = string.format("|c%s%s|r%s",
+        DS.Data.GetClassHex(b.targetClass), b.target or "", meta ~= "" and ("  (" .. meta .. ")") or "")
+
+    local zName = DS.Data.GetZoneName(info.mapID or b.mapID, info.zoneText)
+    local hasCoords = ((info.x or 0) > 0) or ((info.y or 0) > 0)
+    local bodyLine = hasCoords and string.format("%s (%.1f, %.1f)", zName, info.x, info.y) or zName
+
+    PlayDreadSound(3175)
+    DS.Overlays.ShowBanner(
+        catLine,
+        titleLine,
+        bodyLine,
+        isBounty and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BRIGHT,
+        DS.T("Ver Mapa", "Open Map"),
+        function() DS.Map.FocusLocation(info.mapID or b.mapID, info.x or b.x, info.y or b.y, b.target or "Target", false) end
+    )
+end)
+
+local function AppendMarkedTooltipLine(tooltip)
+    if not tooltip or not DS.IsSlayerOrHigher() or not DS.Bounties or not DS.Bounties.FindActiveTarget then return end
+    if not tooltip.GetUnit then return end
+    local okU, _, unit = pcall(tooltip.GetUnit, tooltip)
+    if not okU or not unit or DS.IsSecret(unit) then return end
+    if not (_G.UnitExists and DS.SafeBool(_G.UnitExists(unit), false)) then return end
+    if not (_G.UnitIsPlayer and DS.SafeBool(_G.UnitIsPlayer(unit), false)) then return end
+    if not (_G.UnitIsEnemy and DS.SafeBool(_G.UnitIsEnemy("player", unit), false)) then return end
+
+    local name = DS.GetUnitFullName(unit)
+    if name == "" then return end
+    local b = DS.Bounties.FindActiveTarget(name)
+    if not b then return end
+
+    local badge = (b.kind == "BOUNTY")
+        and DS.T("CONTRATO ACTIVO (" .. tostring(b.gold or 0) .. "g)", "ACTIVE BOUNTY (" .. tostring(b.gold or 0) .. "g)")
+        or  DS.T("VENDETTA 48H (+25 pts)", "VENDETTA 48H (+25 pts)")
+    if tooltip.AddLine then
+        pcall(tooltip.AddLine, tooltip, "|cFFF0C759[Dread Syndicate]|r |cFFE03540" .. badge .. "|r")
+    end
+end
+
+DS.RegisterCallback("CORE_LOGIN", function()
+    if _G.TooltipDataProcessor and _G.TooltipDataProcessor.AddTooltipPostCall and _G.Enum and _G.Enum.TooltipDataType and _G.Enum.TooltipDataType.Unit then
+        pcall(_G.TooltipDataProcessor.AddTooltipPostCall, _G.Enum.TooltipDataType.Unit, function(tooltip)
+            if tooltip == _G.GameTooltip then AppendMarkedTooltipLine(tooltip) end
+        end)
+    elseif _G.GameTooltip and _G.GameTooltip.HookScript then
+        pcall(_G.GameTooltip.HookScript, _G.GameTooltip, "OnTooltipSetUnit", AppendMarkedTooltipLine)
+    end
+end)
+
+

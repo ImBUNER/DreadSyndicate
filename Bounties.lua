@@ -417,22 +417,64 @@ function DS.Bounties.RequestPlanBLayer(bountyId)
     return false
 end
 
+local spottedAlertCD = {} -- [bountyId] = lastAlertTimestamp (90s anti-spam)
+local SPOTTED_ALERT_COOLDOWN = 90
+
+local function IsAssignedHunter(entry, playerName)
+    if not entry or not entry.hunters then return false end
+    for i = 1, #entry.hunters do
+        if DS.IsSamePlayer(entry.hunters[i].name, playerName) then
+            return true
+        end
+    end
+    return false
+end
+
+function DS.Bounties.ResetSpottedCooldowns()
+    spottedAlertCD = {}
+end
+
 function DS.Bounties.OnTargetSpotted(targetName, classFile, level, raceFile)
+    -- Prospects are completely isolated from Bounties & Vendettas
+    if not DS.IsSlayerOrHigher() then return end
     local b = DS.Bounties.FindActiveTarget(targetName)
     if not b then return end
+
     if classFile and classFile ~= "" then b.targetClass = classFile end
     if level and level > 0 then b.targetLevel = level end
     if raceFile and raceFile ~= "" then b.targetRace = raceFile end
+
     local now = DS.Now()
-    if (now - (b.spottedAt or 0)) < 20 then return end
-    local mapID, x, y = DS.Data.GetCurrentPlayerLocation()
-    b.spottedAt = now
-    b.mapID = mapID
-    b.x = x
-    b.y = y
-    if DS.player.layerID then b.layerID = DS.player.layerID end
-    DS.Comm.SendGuild("BNT_SPT", { b.id, tostring(mapID), tostring(x), tostring(y), tostring(b.layerID or 0), DS.player.name }, 15)
-    DS.FireCallback("BOUNTIES_UPDATED")
+    local mapID, x, y, zoneText = DS.Data.GetCurrentPlayerLocation()
+    if mapID and mapID > 0 then
+        b.mapID = mapID
+        b.x = x
+        b.y = y
+    end
+
+    -- Local Spy-style alert for the member who just spotted the marked target (90s cooldown)
+    if (now - (spottedAlertCD[b.id] or 0)) >= SPOTTED_ALERT_COOLDOWN then
+        spottedAlertCD[b.id] = now
+        DS.FireCallback("TARGET_SPOTTED_ALERT", {
+            entry = b,
+            spotter = DS.player.name,
+            isLocal = true,
+            mapID = b.mapID or mapID or 0,
+            x = b.x or x or 0,
+            y = b.y or y or 0,
+            zoneText = zoneText or "",
+        })
+    end
+
+    -- Relay sighting to guild (throttled every 20s per target)
+    if (now - (b.spottedAt or 0)) >= 20 then
+        b.spottedAt = now
+        DS.Comm.SendGuild("BNT_SPT", {
+            b.id, tostring(b.mapID or 0), tostring(b.x or 0), tostring(b.y or 0),
+            "0", DS.player.name, zoneText or "",
+        }, 15)
+        DS.FireCallback("BOUNTIES_UPDATED")
+    end
 end
 
 -- ============================================================================
@@ -646,15 +688,38 @@ end)
 DS.Comm.Register("BNT_SPT", function(fields, sender)
     if not DS.db then return end
     local id = fields[1]
+    local spotter = (fields[6] and fields[6] ~= "") and fields[6] or sender
+    local zoneText = fields[7] or ""
     for i = 1, #DS.db.bounties do
         local b = DS.db.bounties[i]
-        if b.id == id then
+        if b.id == id and b.status == "ACTIVE" then
+            local now = DS.Now()
             b.mapID = tonumber(fields[2]) or b.mapID
             b.x = tonumber(fields[3]) or b.x
             b.y = tonumber(fields[4]) or b.y
             b.layerID = tonumber(fields[5]) or b.layerID
-            b.spottedAt = DS.Now()
+            b.spottedAt = now
             DS.FireCallback("BOUNTIES_UPDATED")
+
+            -- Option A Remote Sighting Alert (Slayer+ only; Prospects completely isolated):
+            -- Alert ONLY guildmates in the same zone OR assigned hunters on that Gold Contract.
+            if DS.IsSlayerOrHigher() and not DS.IsSamePlayer(spotter, DS.player.name) then
+                local myMap = DS.Data.GetCurrentPlayerLocation()
+                local sameZone = (myMap and myMap > 0 and myMap == (b.mapID or 0))
+                local assigned = IsAssignedHunter(b, DS.player.name)
+                if (sameZone or assigned) and (now - (spottedAlertCD[b.id] or 0)) >= SPOTTED_ALERT_COOLDOWN then
+                    spottedAlertCD[b.id] = now
+                    DS.FireCallback("TARGET_SPOTTED_ALERT", {
+                        entry = b,
+                        spotter = spotter,
+                        isLocal = false,
+                        mapID = b.mapID or 0,
+                        x = b.x or 0,
+                        y = b.y or 0,
+                        zoneText = zoneText,
+                    })
+                end
+            end
             return
         end
     end

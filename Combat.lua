@@ -112,8 +112,8 @@ function DS.Combat.InspectUnit(unit, markEngaged)
         if markEngaged then info.engagedAt = now end
     end
 
-    -- Spot active bounty/vendetta target automatically
-    if DS.Bounties and DS.Bounties.OnTargetSpotted then
+    -- Spot active bounty/vendetta target automatically (only while alive)
+    if not isDead and DS.Bounties and DS.Bounties.OnTargetSpotted then
         DS.Bounties.OnTargetSpotted(name, classFile, level, raceFile)
     end
 
