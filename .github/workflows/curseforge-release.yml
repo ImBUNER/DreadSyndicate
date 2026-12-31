@@ -1,0 +1,162 @@
+name: Publish to CurseForge
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v1.0.21). Defaults to latest release."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release metadata
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [ -n "$EVENT_TAG" ]; then
+            TAG="$EVENT_TAG"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG=$(gh release list -L 1 --json tagName -q '.[0].tagName')
+          fi
+          if [ -z "$TAG" ]; then
+            echo "ERROR: Could not determine release tag."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          gh release view "$TAG" --json body -q '.body' > /tmp/release_notes.md
+
+      - name: Checkout repository at release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Build clean DreadSyndicate zip
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          mkdir -p /tmp/pkg/DreadSyndicate
+          rsync -a \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='.gitignore' \
+            --exclude='README.md' \
+            ./ /tmp/pkg/DreadSyndicate/
+          (cd /tmp/pkg && zip -rq "/tmp/DreadSyndicate-${TAG}.zip" DreadSyndicate)
+          ls -lh "/tmp/DreadSyndicate-${TAG}.zip"
+
+      - name: Attach clean zip to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          gh release upload "$TAG" "/tmp/DreadSyndicate-${TAG}.zip" --clobber
+
+      - name: Upload to CurseForge (WoW Forever)
+        env:
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PROJECT_ID: "1920746"
+        run: |
+          python3 - <<'PYEOF'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import urllib.request
+
+          token = os.environ.get("CF_API_KEY", "").strip()
+          if not token:
+              print("ERROR: CF_API_KEY secret is not configured.")
+              sys.exit(1)
+
+          tag = os.environ["TAG"]
+          project_id = os.environ["PROJECT_ID"]
+          zip_path = f"/tmp/DreadSyndicate-{tag}.zip"
+
+          with open("/tmp/release_notes.md", "r", encoding="utf-8") as f:
+              changelog = f.read().strip() or f"DreadSyndicate {tag}"
+
+          # Parse Interface numbers from DreadSyndicate.toc (e.g. 16001 -> 1.60.1)
+          wanted_versions = []
+          with open("DreadSyndicate.toc", "r", encoding="utf-8") as f:
+              for line in f:
+                  m = re.match(r"^##\s*Interface\s*:\s*(.+)$", line.strip())
+                  if m:
+                      for part in m.group(1).split(","):
+                          part = part.strip()
+                          if part.isdigit():
+                              n = int(part)
+                              ver = f"{n // 10000}.{(n % 10000) // 100}.{n % 100}"
+                              if ver not in wanted_versions:
+                                  wanted_versions.append(ver)
+
+          print("TOC interface versions:", wanted_versions)
+
+          # Fetch CurseForge WoW game version IDs
+          req = urllib.request.Request(
+              "https://wow.curseforge.com/api/game/versions",
+              headers={"X-Api-Token": token, "User-Agent": "DreadSyndicate-CI/1.0"},
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              cf_versions = json.loads(resp.read().decode("utf-8"))
+
+          matched_ids = []
+          for ver_name in wanted_versions:
+              for item in cf_versions:
+                  if item.get("name") == ver_name:
+                      vid = item["id"]
+                      if vid not in matched_ids:
+                          matched_ids.append(vid)
+                          print(f"Matched CurseForge version {ver_name} -> id={vid} (type={item.get('gameVersionTypeID')})")
+
+          if not matched_ids:
+              # Fallback: latest 1.60.x Forever version
+              forever_items = [it for it in cf_versions if str(it.get("name", "")).startswith("1.60.")]
+              if forever_items:
+                  latest = sorted(forever_items, key=lambda x: x.get("id", 0))[-1]
+                  matched_ids.append(latest["id"])
+                  print(f"Fallback matched WoW Forever version {latest['name']} -> id={latest['id']}")
+
+          if not matched_ids:
+              print("ERROR: Could not match any CurseForge gameVersions ID for", wanted_versions)
+              sys.exit(1)
+
+          metadata = {
+              "changelog": changelog,
+              "changelogType": "markdown",
+              "displayName": f"DreadSyndicate {tag}",
+              "gameVersions": matched_ids,
+              "releaseType": "release",
+          }
+          print("Uploading metadata:", json.dumps({**metadata, "changelog": f"<{len(changelog)} chars>"}))
+
+          cmd = [
+              "curl", "-sS", "-w", "\n%{http_code}",
+              "-X", "POST",
+              "-H", f"X-Api-Token: {token}",
+              "-F", f"metadata={json.dumps(metadata)}",
+              "-F", f"file=@{zip_path}",
+              f"https://wow.curseforge.com/api/projects/{project_id}/upload-file",
+          ]
+          res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+          lines = res.stdout.strip().splitlines()
+          http_code = lines[-1] if lines else "000"
+          body = "\n".join(lines[:-1])
+          print(f"CurseForge HTTP {http_code}: {body}")
+          if not http_code.startswith("2"):
+              sys.exit(1)
+          PYEOF
