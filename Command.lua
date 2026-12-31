@@ -81,6 +81,51 @@ function DS.Command.GetDefaultOfficerTarget()
     return FindOnlineOfficerTarget()
 end
 
+local function EnqueueOutbox(reqId, dest, payload, sender)
+    if not DS.db then return end
+    DS.db.outbox = DS.db.outbox or {}
+    local now = DS.Now()
+    -- Purge expired entries (>14 days)
+    for i = #DS.db.outbox, 1, -1 do
+        if (now - (DS.db.outbox[i].createdAt or 0)) > (14 * 86400) then
+            table.remove(DS.db.outbox, i)
+        end
+    end
+    for i = 1, #DS.db.outbox do
+        if DS.db.outbox[i].id == reqId then return end
+    end
+    table.insert(DS.db.outbox, 1, {
+        id = reqId,
+        dest = dest,
+        kind = payload[1] or "APPLY",
+        payload = payload,
+        sender = DS.NormalizeName(sender or DS.player.name),
+        createdAt = now,
+        lastTry = now,
+        mailFilled = false,
+    })
+    while #DS.db.outbox > 15 do table.remove(DS.db.outbox) end
+    DS.FireCallback("OUTBOX_UPDATED")
+end
+
+function DS.Command.RemoveFromOutbox(reqId)
+    if not DS.db or not DS.db.outbox or not reqId or reqId == "" then return false end
+    local removed = false
+    for i = #DS.db.outbox, 1, -1 do
+        if DS.db.outbox[i].id == reqId then
+            table.remove(DS.db.outbox, i)
+            removed = true
+        end
+    end
+    if removed then DS.FireCallback("OUTBOX_UPDATED") end
+    return removed
+end
+
+function DS.Command.GetOutbox()
+    if not DS.db or not DS.db.outbox then return {} end
+    return DS.db.outbox
+end
+
 function DS.Command.SubmitPublicHire(service, target, zoneText, gold, notes, officerTarget)
     target = DS.NormalizeName(target)
     if target == "" then return false, "EMPTY_TARGET" end
@@ -112,8 +157,9 @@ function DS.Command.SubmitPublicHire(service, target, zoneText, gold, notes, off
         DS.Comm.SendGuild("PORTAL", payload, 3)
         DS.FireCallback("PORTAL_DELIVERED", { reqId = reqId, officer = DS.player.name })
     else
-        local sent = DS.Comm.SendWhisper(dest, "PORTAL", payload, 3)
-        if not sent then return false, "COOLDOWN" end
+        -- Always save to persistent Outbox so nothing is EVER lost even if entire guild is offline
+        EnqueueOutbox(reqId, dest, payload, DS.player.name)
+        DS.Comm.SendWhisper(dest, "PORTAL", payload, 2)
     end
     return true, dest, reqId
 end
@@ -144,8 +190,8 @@ function DS.Command.SubmitPublicApplication(branch, notes, officerTarget)
         DS.Comm.SendGuild("PORTAL", payload, 3)
         DS.FireCallback("PORTAL_DELIVERED", { reqId = reqId, officer = DS.player.name })
     else
-        local sent = DS.Comm.SendWhisper(dest, "PORTAL", payload, 3)
-        if not sent then return false, "COOLDOWN" end
+        EnqueueOutbox(reqId, dest, payload, DS.player.name)
+        DS.Comm.SendWhisper(dest, "PORTAL", payload, 2)
     end
     return true, dest, reqId
 end
@@ -375,6 +421,9 @@ end)
 DS.Comm.Register("PORTAL_ACK", function(fields, sender)
     local reqId = fields[1] or ""
     local officer = (fields[2] and fields[2] ~= "") and DS.NormalizeName(fields[2]) or DS.NormalizeName(sender)
+    if reqId ~= "" then
+        DS.Command.RemoveFromOutbox(reqId)
+    end
     DS.FireCallback("PORTAL_DELIVERED", { reqId = reqId, officer = officer })
 end)
 
@@ -403,5 +452,368 @@ DS.Comm.Register("CFG_TR", function(fields)
     if DS.db and fields[1] and fields[1] ~= "" then
         DS.db.config.treasurer = DS.NormalizeName(fields[1])
         DS.FireCallback("COMMAND_UPDATED")
+    end
+end)
+
+-- ============================================================================
+-- 3-Layer Offline Delivery Engine (Account Sync + Silent Retry + WoW Mailbox Bridge)
+-- ============================================================================
+
+local silentRetryUntil = {} -- [lowerDest] = expiryTimestamp
+local sysFilterInstalled = false
+
+local function InstallOfflineWhisperFilter()
+    if sysFilterInstalled then return end
+    local addFilter = (_G.ChatFrameUtil and _G.ChatFrameUtil.AddMessageEventFilter) or _G.ChatFrame_AddMessageEventFilter
+    if not addFilter then return end
+    sysFilterInstalled = true
+    pcall(addFilter, "CHAT_MSG_SYSTEM", function(_, _, msg)
+        if not msg or DS.IsSecret(msg) then return false end
+        local now = DS.Now()
+        local lowerMsg = tostring(msg):lower()
+        for destLower, untilTs in pairs(silentRetryUntil) do
+            if now <= untilTs and lowerMsg:find(destLower, 1, true) then
+                return true -- Suppress offline whisper error during silent background outbox retry
+            elseif now > untilTs then
+                silentRetryUntil[destLower] = nil
+            end
+        end
+        return false
+    end)
+end
+
+local function SanitizeMailField(s)
+    s = DS.SafeStr(s, "")
+    s = s:gsub("[\r\n|]", " ")
+    return DS.Trim(s)
+end
+
+function DS.Command.BuildMailContent(item)
+    if not item or not item.payload then return nil end
+    local p = item.payload
+    local kind = p[1] or "APPLY"
+    local service = p[2] or (kind == "HIRE" and "KILL" or "COMBAT")
+    local target = SanitizeMailField(p[3] or "")
+    local zone = SanitizeMailField(p[5] or "")
+    local gold = SanitizeMailField(p[6] or "0")
+    local notes = SanitizeMailField(p[7] or "")
+    local cls = SanitizeMailField(p[8] or DS.player.class)
+    local lvl = SanitizeMailField(p[9] or tostring(DS.player.level))
+    local reqId = SanitizeMailField(item.id or p[11] or DS.GenID("APP"))
+    local dest = DS.NormalizeName(item.dest or FindOnlineOfficerTarget())
+
+    local subject = (kind == "HIRE")
+        and ("[DS-HIRE] " .. (target ~= "" and target or "Contrato"))
+        or  ("[DS-APPLY] " .. service)
+
+    local lines = {}
+    if kind == "HIRE" then
+        lines[#lines + 1] = "=== DREAD SYNDICATE · CONTRATO OFFLINE ==="
+        lines[#lines + 1] = "Objetivo: " .. target
+        lines[#lines + 1] = "Recompensa: " .. gold .. "g"
+        if zone ~= "" then lines[#lines + 1] = "Zona: " .. zone end
+        if notes ~= "" then lines[#lines + 1] = "Notas: " .. notes end
+    else
+        lines[#lines + 1] = "=== DREAD SYNDICATE · POSTULACION OFFLINE ==="
+        lines[#lines + 1] = "Rama PvP: " .. service
+        if notes ~= "" then lines[#lines + 1] = "Mensaje: " .. notes end
+    end
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = table.concat({
+        "[DS", "v1", reqId, kind, service, target, gold, zone, cls, lvl, notes
+    }, "|") .. "]"
+
+    return dest, subject, table.concat(lines, "\n")
+end
+
+function DS.Command.ParseMailToPayload(subject, body, mailSender)
+    local subj = DS.SafeStr(subject, "")
+    local isHire = subj:sub(1, 9) == "[DS-HIRE]"
+    local isApply = subj:sub(1, 10) == "[DS-APPLY]"
+    if not isHire and not isApply then return nil end
+
+    local text = DS.SafeStr(body, "")
+    local tag = text:match("%[DS|v1|([^%]]+)%]")
+    if tag then
+        local parts = {}
+        local start = 1
+        while true do
+            local sep = tag:find("|", start, true)
+            if not sep then
+                parts[#parts + 1] = tag:sub(start)
+                break
+            end
+            parts[#parts + 1] = tag:sub(start, sep - 1)
+            start = sep + 1
+        end
+        local reqId   = parts[1] or DS.GenID("MAIL")
+        local kind    = parts[2] or (isHire and "HIRE" or "APPLY")
+        local service = parts[3] or (kind == "HIRE" and "KILL" or "COMBAT")
+        local target  = parts[4] or ""
+        local gold    = parts[5] or "0"
+        local zone    = parts[6] or ""
+        local cls     = parts[7] or ""
+        local lvl     = parts[8] or "60"
+        local notes   = parts[9] or ""
+        local mapID   = DS.Data.ZONE_BY_NAME[DS.Trim(zone):lower()] or 0
+        return {
+            kind, service, target, tostring(mapID), zone, gold, notes, cls, lvl, "0", reqId
+        }
+    end
+
+    -- Fallback if a player typed [DS-HIRE] / [DS-APPLY] manually
+    local kind = isHire and "HIRE" or "APPLY"
+    local target = isHire and DS.Trim(subj:sub(10)) or ""
+    local service = isHire and "KILL" or (DS.Trim(subj:sub(11)) ~= "" and DS.Trim(subj:sub(11)) or "COMBAT")
+    local cleanNotes = DS.Trim(text:gsub("[\r\n]+", " "))
+    local reqId = "MAIL-" .. DS.NormalizeName(mailSender or ""):gsub("%s+", "") .. "-" .. tostring(#subj) .. "-" .. tostring(#cleanNotes)
+    return {
+        kind, service, target, "0", "", "0", cleanNotes, "", "60", "0", reqId
+    }
+end
+
+function DS.Command.FillMailboxFromOutbox(reqId)
+    if not DS.db or not DS.db.outbox or #DS.db.outbox == 0 then
+        return false, "EMPTY_OUTBOX"
+    end
+    local item = nil
+    if reqId and reqId ~= "" then
+        for i = 1, #DS.db.outbox do
+            if DS.db.outbox[i].id == reqId then item = DS.db.outbox[i]; break end
+        end
+    end
+    item = item or DS.db.outbox[1]
+    if not item then return false, "EMPTY_OUTBOX" end
+
+    if not (_G.MailFrame and _G.MailFrame:IsShown()) then
+        return false, "NO_MAILBOX", item.dest
+    end
+
+    local dest, subject, body = DS.Command.BuildMailContent(item)
+    if not dest then return false, "INVALID" end
+
+    if _G.MailFrameTab_OnClick then
+        pcall(_G.MailFrameTab_OnClick, nil, 2)
+    end
+    if _G.SendMailNameEditBox and _G.SendMailNameEditBox.SetText then
+        pcall(_G.SendMailNameEditBox.SetText, _G.SendMailNameEditBox, dest)
+    end
+    if _G.SendMailSubjectEditBox and _G.SendMailSubjectEditBox.SetText then
+        pcall(_G.SendMailSubjectEditBox.SetText, _G.SendMailSubjectEditBox, subject)
+    end
+    if _G.SendMailBodyEditBox and _G.SendMailBodyEditBox.SetText then
+        pcall(_G.SendMailBodyEditBox.SetText, _G.SendMailBodyEditBox, body)
+    end
+    item.mailFilled = true
+    DS.FireCallback("OUTBOX_UPDATED")
+    return true, dest, subject
+end
+
+function DS.Command.ScanMailboxForPortalItems()
+    if not DS.db or not DS.IsCommand() then return 0 end
+    if not (_G.GetInboxNumItems and _G.GetInboxHeaderInfo and _G.GetInboxText) then return 0 end
+
+    local numItems = DS.SafeNum(_G.GetInboxNumItems(), 0)
+    if numItems <= 0 then return 0 end
+
+    local imported = 0
+    for i = 1, numItems do
+        local okH, _, _, sender, subject = pcall(_G.GetInboxHeaderInfo, i)
+        if okH and subject and not DS.IsSecret(subject) then
+            local subjStr = tostring(subject)
+            if subjStr:sub(1, 9) == "[DS-HIRE]" or subjStr:sub(1, 10) == "[DS-APPLY]" then
+                local cleanSender = DS.NormalizeName(DS.SafeStr(sender, ""))
+                local okT, bodyText = pcall(_G.GetInboxText, i)
+                if okT and bodyText and not DS.IsSecret(bodyText) then
+                    local payload = DS.Command.ParseMailToPayload(subjStr, tostring(bodyText), cleanSender)
+                    if payload then
+                        local reqId = payload[11]
+                        local already = false
+                        DS.db.applications = DS.db.applications or {}
+                        for j = 1, #DS.db.applications do
+                            if DS.db.applications[j].id == reqId then already = true; break end
+                        end
+                        if not already then
+                            local okRec = DS.Command._ReceivePortalSubmission(payload, cleanSender, "MAIL")
+                            if okRec then
+                                imported = imported + 1
+                                local relay = {}
+                                for k = 1, 11 do relay[k] = payload[k] or "" end
+                                relay[12] = cleanSender
+                                DS.Comm.SendGuild("PORTAL_SYNC", relay)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if imported > 0 then
+        local msg = DS.T(
+            "¡Importadas " .. imported .. " solicitud(es) offline desde tu buzón a Mando & Disciplina!",
+            "Imported " .. imported .. " offline submission(s) from your mailbox into Command & Discipline!"
+        )
+        DS.Print(msg)
+        if DS.Overlays and DS.Overlays.ShowBanner then
+            DS.Overlays.ShowBanner(
+                DS.T("BUZÓN OFFLINE IMPORTADO", "OFFLINE MAILBOX IMPORTED"),
+                DS.T(imported .. " solicitud(es) nuevas", imported .. " new submission(s)"),
+                DS.T("Disponibles en Mando & Disciplina", "Ready in Command & Discipline"),
+                DS.COLORS.GOLD_BRIGHT
+            )
+        end
+    end
+    return imported
+end
+
+function DS.Command.ProcessAccountOutbox()
+    if not DS.db or not DS.db.outbox or #DS.db.outbox == 0 then return 0 end
+    if not DS.IsCommand() then return 0 end
+
+    local delivered = 0
+    for i = #DS.db.outbox, 1, -1 do
+        local item = DS.db.outbox[i]
+        if item and item.payload then
+            local origSender = item.sender or DS.player.name
+            local okRec = DS.Command._ReceivePortalSubmission(item.payload, origSender, "ACCOUNT")
+            if okRec then
+                local relay = {}
+                for k = 1, 11 do relay[k] = item.payload[k] or "" end
+                relay[12] = origSender
+                DS.Comm.SendGuild("PORTAL_SYNC", relay)
+                table.remove(DS.db.outbox, i)
+                delivered = delivered + 1
+            end
+        end
+    end
+    if delivered > 0 then
+        DS.FireCallback("OUTBOX_UPDATED")
+        if DS.Overlays and DS.Overlays.ShowBanner then
+            DS.Overlays.ShowBanner(
+                DS.T("SOLICITUD OFFLINE RECIBIDA", "OFFLINE SUBMISSION RECEIVED"),
+                DS.T(delivered .. " solicitud(es) en Mando & Disciplina", delivered .. " submission(s) in Command & Discipline"),
+                DS.T("Sincronizado desde tu cola offline", "Synced from offline queue"),
+                DS.COLORS.GOLD_BRIGHT
+            )
+        end
+    end
+    return delivered
+end
+
+function DS.Command.RetryOutbox()
+    if not DS.db or not DS.db.outbox or #DS.db.outbox == 0 then return 0 end
+    if DS.IsMember() then return 0 end
+    InstallOfflineWhisperFilter()
+    local now = DS.Now()
+    local tried = 0
+    for i = #DS.db.outbox, 1, -1 do
+        local item = DS.db.outbox[i]
+        if (now - (item.createdAt or 0)) > (14 * 86400) then
+            table.remove(DS.db.outbox, i)
+        elseif item.dest and item.dest ~= "" and item.payload and (now - (item.lastTry or 0)) >= 120 then
+            item.lastTry = now
+            silentRetryUntil[item.dest:lower()] = now + 2
+            DS.Comm.SendWhisper(item.dest, "PORTAL", item.payload, 1)
+            tried = tried + 1
+        end
+    end
+    return tried
+end
+
+-- Floating helper bar on WoW's Mailbox for external players with pending offline submissions
+local mailHelperBar = nil
+local function UpdateMailboxHelperBar()
+    if not (_G.MailFrame and _G.MailFrame:IsShown()) then
+        if mailHelperBar then mailHelperBar:Hide() end
+        return
+    end
+    if DS.IsMember() or not DS.db or not DS.db.outbox or #DS.db.outbox == 0 then
+        if mailHelperBar then mailHelperBar:Hide() end
+        return
+    end
+    if not mailHelperBar and DS.UI and DS.UI.CreatePanel then
+        mailHelperBar = DS.UI.CreatePanel("DreadSyndicateMailHelperBar", _G.MailFrame, 336, 42, DS.COLORS.OBSIDIAN_CARD, DS.COLORS.GOLD, 1)
+        mailHelperBar:SetPoint("BOTTOMLEFT", _G.MailFrame, "TOPLEFT", 0, 4)
+        mailHelperBar.lbl = DS.UI.CreateLabel(mailHelperBar, "", 10, DS.COLORS.GOLD_BRIGHT, "LEFT")
+        mailHelperBar.lbl:SetPoint("LEFT", 10, 0)
+        mailHelperBar.lbl:SetWidth(186)
+        mailHelperBar.btn = DS.UI.CreateButton(mailHelperBar, DS.T("Rellenar Correo", "Fill Mail"), 126, 26, "crimson", function()
+            local ok, dest = DS.Command.FillMailboxFromOutbox()
+            if ok then
+                DS.Print(DS.T(
+                    "Correo rellenado para " .. dest .. ". Pulsa 'Enviar' en el buzón para entregarlo offline.",
+                    "Mail pre-filled for " .. dest .. ". Click 'Send' in the mailbox for guaranteed offline delivery."
+                ))
+            end
+        end)
+        mailHelperBar.btn:SetPoint("RIGHT", -8, 0)
+    end
+    if mailHelperBar then
+        local n = #DS.db.outbox
+        local dest = DS.db.outbox[1].dest or "Discarded Namtar"
+        mailHelperBar.lbl:SetText(DS.T(
+            "Dread Syndicate (" .. n .. " pend.) -> " .. dest,
+            "Dread Syndicate (" .. n .. " pending) -> " .. dest
+        ))
+        mailHelperBar:Show()
+    end
+end
+
+local mailFrameEvt = _G.CreateFrame("Frame")
+mailFrameEvt:RegisterEvent("MAIL_SHOW")
+mailFrameEvt:RegisterEvent("MAIL_INBOX_UPDATE")
+mailFrameEvt:RegisterEvent("MAIL_CLOSED")
+mailFrameEvt:SetScript("OnEvent", function(_, event)
+    if event == "MAIL_CLOSED" then
+        if mailHelperBar then mailHelperBar:Hide() end
+        return
+    end
+    if DS.IsCommand() then
+        DS.Command.ScanMailboxForPortalItems()
+    else
+        UpdateMailboxHelperBar()
+    end
+end)
+
+-- Remove mail-filled outbox item once player actually clicks WoW's SendMail
+if _G.hooksecurefunc then
+    pcall(_G.hooksecurefunc, "SendMail", function(recipient, subject)
+        if not DS.db or not DS.db.outbox or #DS.db.outbox == 0 then return end
+        local subj = DS.SafeStr(subject, "")
+        if subj:sub(1, 9) == "[DS-HIRE]" or subj:sub(1, 10) == "[DS-APPLY]" then
+            for i = #DS.db.outbox, 1, -1 do
+                if DS.db.outbox[i].mailFilled then
+                    table.remove(DS.db.outbox, i)
+                    DS.FireCallback("OUTBOX_UPDATED")
+                    UpdateMailboxHelperBar()
+                    DS.Print(DS.T(
+                        "¡Solicitud offline enviada por correo! Se importará automáticamente al addon del oficial al abrir su buzón.",
+                        "Offline submission mailed! It will auto-import into the officer's addon when they open their mailbox."
+                    ))
+                    break
+                end
+            end
+        end
+    end)
+end
+
+DS.RegisterCallback("CORE_LOGIN", function()
+    InstallOfflineWhisperFilter()
+    if DS.IsCommand() then
+        DS.Command.ProcessAccountOutbox()
+    else
+        if _G.C_Timer and _G.C_Timer.After then
+            _G.C_Timer.After(6, function() DS.Command.RetryOutbox() end)
+        end
+        if _G.C_Timer and _G.C_Timer.NewTicker then
+            _G.C_Timer.NewTicker(180, function() DS.Command.RetryOutbox() end)
+        end
+    end
+end)
+
+DS.RegisterCallback("ROSTER_UPDATED", function()
+    if DS.IsCommand() then
+        DS.Command.ProcessAccountOutbox()
     end
 end)

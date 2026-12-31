@@ -1309,51 +1309,171 @@ DS.RegisterCallback("PORTAL_DELIVERED", function(info)
     end
 end)
 
+local function CreateAccentInfoBlock(parent, w, h, topColor)
+    -- Deliberately borderless dark card with a colored top bar so it NEVER looks like a clickable button
+    local box = _G.CreateFrame("Frame", nil, parent)
+    box:SetSize(w, h)
+    local bg = box:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetTexture(DS.MEDIA.FLAT)
+    bg:SetVertexColor(0.08, 0.07, 0.09, 0.88)
+
+    local bar = box:CreateTexture(nil, "ARTWORK")
+    bar:SetPoint("TOPLEFT", 0, 0)
+    bar:SetPoint("TOPRIGHT", 0, 0)
+    bar:SetHeight(2)
+    bar:SetTexture(DS.MEDIA.FLAT)
+    local tc = topColor or DS.COLORS.GOLD
+    bar:SetVertexColor(tc[1], tc[2], tc[3], 0.95)
+    return box
+end
+
+local function CreateSectionDivider(parent, w, titleText)
+    local wrap = _G.CreateFrame("Frame", nil, parent)
+    wrap:SetSize(w, 18)
+    local lbl = DS.UI.CreateLabel(wrap, titleText, 11, DS.COLORS.GOLD_BRIGHT, "LEFT")
+    lbl:SetPoint("LEFT", 0, 0)
+    local line = wrap:CreateTexture(nil, "ARTWORK")
+    line:SetPoint("LEFT", lbl, "RIGHT", 10, 0)
+    line:SetPoint("RIGHT", 0, 0)
+    line:SetHeight(1)
+    line:SetTexture(DS.MEDIA.FLAT)
+    line:SetVertexColor(DS.COLORS.GOLD[1], DS.COLORS.GOLD[2], DS.COLORS.GOLD[3], 0.35)
+    return wrap
+end
+
 local function RenderPublicPortal(c, track)
     local y = 0
+    local W = 616 -- Cleanly fits inside 636px content frame with zero right-edge clipping
     local defaultOfficer = (DS.Command and DS.Command.GetDefaultOfficerTarget and DS.Command.GetDefaultOfficerTarget()) or "Discarded Namtar"
+    local outbox = (DS.Command and DS.Command.GetOutbox and DS.Command.GetOutbox()) or {}
+
+    local function ShowOutboxMailAction(statusLbl, reqId, destName)
+        local okM, errM, targetDest = DS.Command.FillMailboxFromOutbox(reqId)
+        if okM then
+            statusLbl:SetTextColor(unpack(DS.COLORS.GREEN))
+            statusLbl:SetText(DS.T(
+                "¡Correo rellenado para " .. tostring(targetDest or destName) .. "! Pulsa 'Enviar' en el buzón (entrega offline 100% garantizada).",
+                "Mail pre-filled for " .. tostring(targetDest or destName) .. "! Click 'Send' in the mailbox (100% guaranteed offline delivery)."
+            ))
+        elseif errM == "NO_MAILBOX" then
+            statusLbl:SetTextColor(unpack(DS.COLORS.GOLD_BRIGHT))
+            statusLbl:SetText(DS.T(
+                "Guardado en tu cola. Abre cualquier buzón de WoW y verás el botón de 1 clic para enviarlo a " .. tostring(targetDest or destName) .. ".",
+                "Saved in your queue. Open any WoW mailbox and you'll see a 1-click button to mail it to " .. tostring(targetDest or destName) .. "."
+            ))
+        else
+            statusLbl:SetTextColor(unpack(DS.COLORS.STEEL_DIM))
+            statusLbl:SetText(DS.T(
+                "Primero pulsa el botón rojo para preparar tu solicitud.",
+                "Click the crimson button first to prepare your submission."
+            ))
+        end
+    end
+
     if subState.publicTab == "HIRE" then
-        local hdr = track(DS.UI.CreateLabel(c, DS.L("TAB_HIRE"), 15, DS.COLORS.GOLD_BRIGHT, "LEFT"))
-        hdr:SetPoint("TOPLEFT", 0, y)
-        y = y - 26
-
-        local note = track(DS.UI.CreateLabel(c, DS.L("HIRE_PAY_NOTE", DS.db.config.treasurer or "Indulgencio Diezmos"), 10, DS.COLORS.STEEL_DIM, "LEFT"))
-        note:SetWidth(620)
-        note:SetPoint("TOPLEFT", 0, y)
-        y = y - 30
-
-        local l1 = track(DS.UI.CreateLabel(c, DS.L("HIRE_TARGET"), 11, DS.COLORS.BONE, "LEFT"))
-        l1:SetPoint("TOPLEFT", 0, y)
-        local tIn = track(DS.UI.CreateInput(c, 300, 24, "Alliance Target"))
-        tIn:SetPoint("TOPLEFT", 0, y - 18)
-
-        local l2 = track(DS.UI.CreateLabel(c, DS.L("HIRE_GOLD"), 11, DS.COLORS.GOLD, "LEFT"))
-        l2:SetPoint("TOPLEFT", 320, y)
-        local gIn = track(DS.UI.CreateInput(c, 120, 24, "25"))
-        gIn:SetPoint("TOPLEFT", 320, y - 18)
-        y = y - 52
-
-        local l3 = track(DS.UI.CreateLabel(c, DS.L("HIRE_ZONE"), 11, DS.COLORS.BONE, "LEFT"))
-        l3:SetPoint("TOPLEFT", 0, y)
-        local zIn = track(DS.UI.CreateInput(c, 300, 24, "Burning Steppes / Riverglades"))
-        zIn:SetPoint("TOPLEFT", 0, y - 18)
-
-        local lOff = track(DS.UI.CreateLabel(c, DS.L("HIRE_OFFICER"), 11, DS.COLORS.GOLD, "LEFT"))
-        lOff:SetPoint("TOPLEFT", 320, y)
-        local oIn = track(DS.UI.CreateInput(c, 280, 24, defaultOfficer))
-        oIn:SetText(defaultOfficer)
-        oIn:SetPoint("TOPLEFT", 320, y - 18)
-        y = y - 52
-
-        local l4 = track(DS.UI.CreateLabel(c, DS.L("HIRE_NOTES"), 11, DS.COLORS.BONE, "LEFT"))
-        l4:SetPoint("TOPLEFT", 0, y)
-        local nIn = track(DS.UI.CreateInput(c, 600, 52, ""))
-        nIn:SetPoint("TOPLEFT", 0, y - 18)
+        -- 1. Hero Banner (Emblem + Gold Top Trim + Pitch)
+        local hero = track(CreateAccentInfoBlock(c, W, 72, DS.COLORS.GOLD))
+        hero:SetPoint("TOPLEFT", 0, y)
+        local emb = DS.UI.CreateEmblem(hero, 48, false)
+        emb:SetPoint("LEFT", 12, -1)
+        local hTitle = DS.UI.CreateLabel(hero, "|cFFF0C759CONTRATAR AL SINDICATO|r  |cFF8E8A84·  CAZARRECOMPENSAS WORLD PVP|r", 13, DS.COLORS.GOLD_BRIGHT, "LEFT")
+        hTitle:SetPoint("TOPLEFT", emb, "TOPRIGHT", 12, -4)
+        local hSub = DS.UI.CreateLabel(hero, DS.L("HIRE_PAY_NOTE", DS.db.config.treasurer or "Indulgencio Diezmos"), 10, DS.COLORS.BONE, "LEFT")
+        hSub:SetWidth(W - 86)
+        hSub:SetPoint("TOPLEFT", hTitle, "BOTTOMLEFT", 0, -5)
         y = y - 82
 
-        local statusLbl = track(DS.UI.CreateLabel(c, "", 11, DS.COLORS.GOLD, "LEFT"))
-        statusLbl:SetWidth(610)
-        statusLbl:SetPoint("TOPLEFT", 0, y - 40)
+        -- 2. 3-Step Flow (Borderless top-accent info columns + chevrons — NOT buttons!)
+        local steps = {
+            {
+                color = DS.COLORS.CRIMSON_BRIGHT,
+                title = DS.T("PASO 1 · ENCARGO", "STEP 1 · CONTRACT"),
+                desc  = DS.T("Indica enemigo, zona y oro.\nSin pagos por adelantado.", "Set target, zone & gold.\nZero upfront payment."),
+            },
+            {
+                color = DS.COLORS.GOLD_BRIGHT,
+                title = DS.T("PASO 2 · EJECUCIÓN", "STEP 2 · EXECUTION"),
+                desc  = DS.T("Slayers y Reapers cazan en\ntu capa hasta abatirlo.", "Slayers & Reapers hunt on\nyour layer until eliminated."),
+            },
+            {
+                color = DS.COLORS.GREEN,
+                title = DS.T("PASO 3 · CERTIFICADO", "STEP 3 · PROOF"),
+                desc  = DS.T("Recibes prueba automática.\nPagas en 24h (Trade/Buzón).", "Receive auto proof.\nPay in 24h (Trade/Mail)."),
+            },
+        }
+        local colW = 192
+        for i = 1, 3 do
+            local st = steps[i]
+            local box = track(CreateAccentInfoBlock(c, colW, 60, st.color))
+            box:SetPoint("TOPLEFT", (i - 1) * (colW + 20), y)
+            local stT = DS.UI.CreateLabel(box, st.title, 10, st.color, "LEFT")
+            stT:SetPoint("TOPLEFT", 10, -8)
+            local stD = DS.UI.CreateLabel(box, st.desc, 10, DS.COLORS.STEEL_DIM, "LEFT")
+            stD:SetWidth(colW - 18)
+            stD:SetPoint("TOPLEFT", 10, -24)
+            if i < 3 then
+                local chev = track(DS.UI.CreateLabel(c, "›", 18, DS.COLORS.GOLD, "CENTER"))
+                chev:SetPoint("TOPLEFT", (i - 1) * (colW + 20) + colW + 4, y - 20)
+            end
+        end
+        y = y - 70
+
+        -- 3. Form Section
+        local div = track(CreateSectionDivider(c, W, DS.T("DETALLES DEL CONTRATO", "CONTRACT DETAILS")))
+        div:SetPoint("TOPLEFT", 0, y)
+        y = y - 24
+
+        local l1 = track(DS.UI.CreateLabel(c, DS.L("HIRE_TARGET"), 10, DS.COLORS.BONE, "LEFT"))
+        l1:SetPoint("TOPLEFT", 0, y)
+        local tIn = track(DS.UI.CreateInput(c, 300, 24, "Nombre Apellido (Alianza)"))
+        tIn:SetPoint("TOPLEFT", 0, y - 16)
+
+        local l2 = track(DS.UI.CreateLabel(c, DS.L("HIRE_GOLD"), 10, DS.COLORS.GOLD, "LEFT"))
+        l2:SetPoint("TOPLEFT", 316, y)
+        local gIn = track(DS.UI.CreateInput(c, 110, 24, "25"))
+        gIn:SetPoint("TOPLEFT", 316, y - 16)
+
+        local l3 = track(DS.UI.CreateLabel(c, DS.L("HIRE_ZONE"), 10, DS.COLORS.BONE, "LEFT"))
+        l3:SetPoint("TOPLEFT", 442, y)
+        local zIn = track(DS.UI.CreateInput(c, 174, 24, "Estepas Ardientes"))
+        zIn:SetPoint("TOPLEFT", 442, y - 16)
+        y = y - 50
+
+        local lOff = track(DS.UI.CreateLabel(c, DS.L("HIRE_OFFICER"), 10, DS.COLORS.GOLD, "LEFT"))
+        lOff:SetPoint("TOPLEFT", 0, y)
+        local oIn = track(DS.UI.CreateInput(c, 260, 24, defaultOfficer))
+        oIn:SetText(defaultOfficer)
+        oIn:SetPoint("TOPLEFT", 0, y - 16)
+
+        local l4 = track(DS.UI.CreateLabel(c, DS.L("HIRE_NOTES"), 10, DS.COLORS.BONE, "LEFT"))
+        l4:SetPoint("TOPLEFT", 276, y)
+        local nIn = track(DS.UI.CreateInput(c, 340, 24, DS.T("Clase, nivel, escolta...", "Class, level, escort...")))
+        nIn:SetPoint("TOPLEFT", 276, y - 16)
+        y = y - 54
+
+        local lastReqId = (#outbox > 0 and outbox[1].id) or nil
+        local statusLbl = track(DS.UI.CreateLabel(c, "", 10, DS.COLORS.GOLD, "LEFT"))
+        statusLbl:SetWidth(W)
+        statusLbl:SetPoint("TOPLEFT", 0, y - 42)
+
+        if #outbox > 0 then
+            statusLbl:SetTextColor(unpack(DS.COLORS.GOLD_BRIGHT))
+            statusLbl:SetText(DS.T(
+                "Tienes " .. #outbox .. " solicitud(es) en cola offline -> se reenvía sola al coincidir online o en 1 clic en un buzón.",
+                "You have " .. #outbox .. " submission(s) in offline queue -> auto-retries online or 1-click at any mailbox."
+            ))
+        end
+
+        local mailBtn = track(DS.UI.CreateButton(c, DS.T("Enviar por Buzón (Offline)", "Send via Mail (Offline)"), 210, 32, "gold", function()
+            local officerName = DS.Trim(oIn:GetText() or "")
+            if officerName == "" then officerName = defaultOfficer end
+            if not lastReqId and DS.Trim(tIn:GetText() or "") ~= "" then
+                local okQ, _, newId = DS.Command.SubmitPublicHire("KILL", tIn:GetText(), zIn:GetText(), gIn:GetText(), nIn:GetText(), officerName)
+                if okQ then lastReqId = newId end
+            end
+            ShowOutboxMailAction(statusLbl, lastReqId, officerName)
+        end))
 
         local subBtn = track(DS.UI.CreateButton(c, DS.L("HIRE_SUBMIT"), 240, 32, "crimson", function()
             local officerName = DS.Trim(oIn:GetText() or "")
@@ -1361,12 +1481,12 @@ local function RenderPublicPortal(c, track)
             local ok, info, reqId = DS.Command.SubmitPublicHire("KILL", tIn:GetText(), zIn:GetText(), gIn:GetText(), nIn:GetText(), officerName)
             if not ok then
                 local errMsg = (info == "EMPTY_TARGET") and DS.T("Escribe el nombre del objetivo primero.", "Enter the target name first.")
-                    or (info == "BLACKLISTED") and DS.T("Tu personaje figura en la Lista Negra del Sindicato.", "Your character is on the Syndicate Blacklist.")
-                    or DS.T("Espera unos segundos antes de volver a enviar.", "Please wait a few seconds before sending again.")
+                    or DS.T("Tu personaje figura en la Lista Negra del Sindicato.", "Your character is on the Syndicate Blacklist.")
                 statusLbl:SetTextColor(unpack(DS.COLORS.CRIMSON_BRIGHT))
                 statusLbl:SetText(errMsg)
                 return
             end
+            lastReqId = reqId
             if DS.IsMember() then
                 statusLbl:SetTextColor(unpack(DS.COLORS.GREEN))
                 statusLbl:SetText(DS.L("PORTAL_ACK_OK", info))
@@ -1389,74 +1509,151 @@ local function RenderPublicPortal(c, track)
             }
             if _G.C_Timer and _G.C_Timer.After then
                 local expectedId = reqId
-                _G.C_Timer.After(5, function()
+                _G.C_Timer.After(4, function()
                     if portalPending and portalPending.reqId == expectedId then
                         local destName = portalPending.dest
                         portalPending = nil
                         if statusLbl and statusLbl.SetText then
-                            statusLbl:SetTextColor(unpack(DS.COLORS.CRIMSON_BRIGHT))
-                            statusLbl:SetText(DS.L("PORTAL_TIMEOUT", destName))
+                            statusLbl:SetTextColor(unpack(DS.COLORS.GOLD_BRIGHT))
+                            statusLbl:SetText(DS.T(
+                                destName .. " está desconectado. Guardado en tu cola automática — o pulsa 'Enviar por Buzón (Offline)' en un buzón para entrega 100% garantizada.",
+                                destName .. " is offline. Saved in auto-retry queue — or click 'Send via Mail (Offline)' at a mailbox for 100% guaranteed delivery."
+                            ))
                         end
-                        DS.Print(DS.L("PORTAL_TIMEOUT", destName))
                     end
                 end)
             end
         end))
         subBtn:SetPoint("TOPLEFT", 0, y)
+        mailBtn:SetPoint("LEFT", subBtn, "RIGHT", 10, 0)
     else
-        -- Apply to the Guild (Ceremonial Quote + 3 Pillars + Verified Application)
-        local qBox = track(DS.UI.CreateCard(c, 632, 66, DS.COLORS.CRIMSON_BORDER))
-        qBox:SetPoint("TOPLEFT", 0, y)
-        local qTxt = DS.UI.CreateLabel(qBox, DS.L("PUBLIC_OATH_QUOTE"), 12, DS.COLORS.GOLD_BRIGHT, "CENTER")
-        qTxt:SetWidth(600)
-        qTxt:SetPoint("CENTER", 0, 0)
-        y = y - 76
+        -- ====================================================================
+        -- Apply to the Guild — High-Craft Recruitment Dossier (Fits 616x502!)
+        -- ====================================================================
+        -- 1. Hero Banner with Emblem & Oath
+        local hero = track(CreateAccentInfoBlock(c, W, 76, DS.COLORS.CRIMSON_BRIGHT))
+        hero:SetPoint("TOPLEFT", 0, y)
+        local emb = DS.UI.CreateEmblem(hero, 52, false)
+        emb:SetPoint("LEFT", 12, -1)
 
-        local pillars = {
-            DS.T("1. Sangre y Nivel 40+", "1. Blood & Level 40+"),
-            DS.T("2. Pruebas en 30 Días", "2. 30-Day Trials"),
-            DS.T("3. Rango Slayer 100%",  "3. Slayer 100% Access"),
+        local hTitle = DS.UI.CreateLabel(hero, "|cFFE03540<DREAD SYNDICATE>|r  |cFFF0C759·  HERMANDAD WORLD PVP (HORDA)|r", 13, DS.COLORS.BONE, "LEFT")
+        hTitle:SetPoint("TOPLEFT", emb, "TOPRIGHT", 12, -4)
+
+        local qTxt = DS.UI.CreateLabel(hero, DS.L("PUBLIC_OATH_QUOTE"), 11, DS.COLORS.GOLD_BRIGHT, "LEFT")
+        qTxt:SetWidth(W - 86)
+        qTxt:SetPoint("TOPLEFT", hTitle, "BOTTOMLEFT", 0, -5)
+        y = y - 86
+
+        -- 2. Visual Career Progression (Borderless accent cards with real Rank TGA Icons + Chevrons — NOT buttons!)
+        local stages = {
+            {
+                rankLvl = 7,
+                color   = DS.COLORS.STEEL,
+                title   = DS.T("PROSPECT · Nv. 40+", "PROSPECT · Lv. 40+"),
+                desc    = DS.T("Entras hoy mismo.\n30 días para completar\ntus pruebas PvP o Healer.", "Join today.\n30 days to complete\nPvP or Healer trials."),
+            },
+            {
+                rankLvl = 5,
+                color   = DS.COLORS.CRIMSON_BRIGHT,
+                title   = DS.T("SLAYER · MIEMBRO", "SLAYER · FULL MEMBER"),
+                desc    = DS.T("Radar en vivo y mapa,\nContratos (40% oro),\nVendettas 48h y Discord.", "Live Radar & Map pins,\nBounties (40% gold),\n48h Vendettas & Discord."),
+            },
+            {
+                rankLvl = 4,
+                color   = DS.COLORS.GOLD_BRIGHT,
+                title   = DS.T("REAPER · ÉLITE 60", "REAPER · ELITE 60"),
+                desc    = DS.T("Contratos VIP (60% oro),\n3 Vendettas/semana y\nSalón de la Infamia.", "VIP Bounties (60% gold),\n3 Vendettas/week &\nHall of Infamy titles."),
+            },
         }
+        local colW = 192
         for i = 1, 3 do
-            local p = track(DS.UI.CreateCard(c, 204, 38, DS.COLORS.BORDER))
-            p:SetPoint("TOPLEFT", (i - 1) * 214, y)
-            local pl = DS.UI.CreateLabel(p, pillars[i], 11, DS.COLORS.BONE, "CENTER")
-            pl:SetPoint("CENTER", 0, 0)
+            local st = stages[i]
+            local box = track(CreateAccentInfoBlock(c, colW, 78, st.color))
+            box:SetPoint("TOPLEFT", (i - 1) * (colW + 20), y)
+            local icon = DS.GetRankIconMarkup(st.rankLvl, 16)
+            local stT = DS.UI.CreateLabel(box, icon .. "  " .. st.title, 10, st.color, "LEFT")
+            stT:SetPoint("TOPLEFT", 9, -9)
+            local stD = DS.UI.CreateLabel(box, st.desc, 10, DS.COLORS.BONE, "LEFT")
+            stD:SetWidth(colW - 18)
+            stD:SetPoint("TOPLEFT", 9, -28)
+            if i < 3 then
+                local chev = track(DS.UI.CreateLabel(c, "›", 20, DS.COLORS.GOLD, "CENTER"))
+                chev:SetPoint("TOPLEFT", (i - 1) * (colW + 20) + colW + 4, y - 28)
+            end
         end
-        y = y - 50
+        y = y - 86
+
+        -- 3. Guild Highlights Strip (Clean gilded line, zero boxes)
+        local perks = track(DS.UI.CreateLabel(c, DS.T(
+            "|cFFF0C759✦|r Addon propio (Radar + Spy)     |cFFF0C759✦|r Contratos con oro real     |cFFF0C759✦|r Vendettas 48h     |cFFF0C759✦|r Comunidad EN / ES",
+            "|cFFF0C759✦|r Custom Addon (Radar + Spy)     |cFFF0C759✦|r Real Gold Bounties     |cFFF0C759✦|r 48h Vendettas     |cFFF0C759✦|r EN / ES Community"
+        ), 10, DS.COLORS.STEEL, "CENTER"))
+        perks:SetWidth(W)
+        perks:SetPoint("TOPLEFT", 0, y)
+        y = y - 24
+
+        -- 4. Application Form
+        local div = track(CreateSectionDivider(c, W, DS.T("TU POSTULACIÓN AL SINDICATO", "YOUR SYNDICATE APPLICATION")))
+        div:SetPoint("TOPLEFT", 0, y)
+        y = y - 24
+
+        local brLbl = track(DS.UI.CreateLabel(c, DS.T("Elige tu rama de pruebas:", "Choose your trial branch:"), 10, DS.COLORS.BONE, "LEFT"))
+        brLbl:SetPoint("TOPLEFT", 0, y)
+        local lOffA = track(DS.UI.CreateLabel(c, DS.L("HIRE_OFFICER"), 10, DS.COLORS.GOLD, "LEFT"))
+        lOffA:SetPoint("TOPLEFT", 360, y)
 
         local selBr = "COMBAT"
         local bC, bH
-        bC = track(DS.UI.CreateButton(c, DS.L("TRIAL_BRANCH_COMBAT"), 210, 26, "crimson", function()
+        bC = track(DS.UI.CreateButton(c, DS.L("TRIAL_BRANCH_COMBAT"), 178, 25, "crimson", function()
             selBr = "COMBAT"
+            bC._baseBg = DS.COLORS.CRIMSON; bC._baseBd = DS.COLORS.GOLD
+            bH._baseBg = DS.COLORS.OBSIDIAN_LITE; bH._baseBd = DS.COLORS.BORDER
             DS.UI.ApplyBackdrop(bC, DS.COLORS.CRIMSON, DS.COLORS.GOLD, 1)
             DS.UI.ApplyBackdrop(bH, DS.COLORS.OBSIDIAN_LITE, DS.COLORS.BORDER, 1)
         end))
-        bC:SetPoint("TOPLEFT", 0, y)
-        bH = track(DS.UI.CreateButton(c, DS.L("TRIAL_BRANCH_HEALER"), 180, 26, "ghost", function()
+        bC:SetPoint("TOPLEFT", 0, y - 16)
+        bH = track(DS.UI.CreateButton(c, DS.L("TRIAL_BRANCH_HEALER"), 160, 25, "ghost", function()
             selBr = "HEALER"
+            bH._baseBg = DS.COLORS.CRIMSON; bH._baseBd = DS.COLORS.GOLD
+            bC._baseBg = DS.COLORS.OBSIDIAN_LITE; bC._baseBd = DS.COLORS.BORDER
             DS.UI.ApplyBackdrop(bH, DS.COLORS.CRIMSON, DS.COLORS.GOLD, 1)
             DS.UI.ApplyBackdrop(bC, DS.COLORS.OBSIDIAN_LITE, DS.COLORS.BORDER, 1)
         end))
         bH:SetPoint("LEFT", bC, "RIGHT", 8, 0)
-        y = y - 36
 
-        local lOffA = track(DS.UI.CreateLabel(c, DS.L("HIRE_OFFICER"), 11, DS.COLORS.GOLD, "LEFT"))
-        lOffA:SetPoint("TOPLEFT", 0, y)
-        local oInA = track(DS.UI.CreateInput(c, 280, 24, defaultOfficer))
+        local oInA = track(DS.UI.CreateInput(c, 256, 25, defaultOfficer))
         oInA:SetText(defaultOfficer)
-        oInA:SetPoint("TOPLEFT", 0, y - 18)
-        y = y - 50
+        oInA:SetPoint("TOPLEFT", 360, y - 16)
+        y = y - 52
 
-        local nLbl = track(DS.UI.CreateLabel(c, DS.L("APPLY_NOTE"), 11, DS.COLORS.BONE, "LEFT"))
+        local nLbl = track(DS.UI.CreateLabel(c, DS.L("APPLY_NOTE"), 10, DS.COLORS.BONE, "LEFT"))
         nLbl:SetPoint("TOPLEFT", 0, y)
-        local nIn = track(DS.UI.CreateInput(c, 600, 56, ""))
-        nIn:SetPoint("TOPLEFT", 0, y - 18)
+        local nIn = track(DS.UI.CreateInput(c, W, 56, DS.T("Cuéntanos tu clase, experiencia PvP y horario...", "Tell us your class, PvP experience & schedule...")))
+        nIn:SetPoint("TOPLEFT", 0, y - 16)
         y = y - 84
 
-        local statusLblA = track(DS.UI.CreateLabel(c, "", 11, DS.COLORS.GOLD, "LEFT"))
-        statusLblA:SetWidth(610)
-        statusLblA:SetPoint("TOPLEFT", 0, y - 40)
+        local lastReqIdA = (#outbox > 0 and outbox[1].id) or nil
+        local statusLblA = track(DS.UI.CreateLabel(c, "", 10, DS.COLORS.GOLD, "LEFT"))
+        statusLblA:SetWidth(W)
+        statusLblA:SetPoint("TOPLEFT", 0, y - 42)
+
+        if #outbox > 0 then
+            statusLblA:SetTextColor(unpack(DS.COLORS.GOLD_BRIGHT))
+            statusLblA:SetText(DS.T(
+                "Tienes " .. #outbox .. " solicitud(es) en cola offline -> se reenvía sola al coincidir online o en 1 clic desde cualquier buzón.",
+                "You have " .. #outbox .. " submission(s) in offline queue -> auto-retries online or 1-click from any mailbox."
+            ))
+        end
+
+        local mailBtnA = track(DS.UI.CreateButton(c, DS.T("Enviar por Buzón (Offline)", "Send via Mail (Offline)"), 210, 32, "gold", function()
+            local officerName = DS.Trim(oInA:GetText() or "")
+            if officerName == "" then officerName = defaultOfficer end
+            if not lastReqIdA then
+                local okQ, _, newId = DS.Command.SubmitPublicApplication(selBr, nIn:GetText(), officerName)
+                if okQ then lastReqIdA = newId end
+            end
+            ShowOutboxMailAction(statusLblA, lastReqIdA, officerName)
+        end))
 
         local sendA = track(DS.UI.CreateButton(c, DS.L("APPLY_SUBMIT"), 240, 32, "crimson", function()
             local officerName = DS.Trim(oInA:GetText() or "")
@@ -1464,9 +1661,10 @@ local function RenderPublicPortal(c, track)
             local ok, info, reqId = DS.Command.SubmitPublicApplication(selBr, nIn:GetText(), officerName)
             if not ok then
                 statusLblA:SetTextColor(unpack(DS.COLORS.CRIMSON_BRIGHT))
-                statusLblA:SetText(DS.T("Espera unos segundos antes de volver a enviar.", "Please wait a few seconds before sending again."))
+                statusLblA:SetText(DS.T("Tu personaje figura en la Lista Negra del Sindicato.", "Your character is on the Syndicate Blacklist."))
                 return
             end
+            lastReqIdA = reqId
             if DS.IsMember() then
                 statusLblA:SetTextColor(unpack(DS.COLORS.GREEN))
                 statusLblA:SetText(DS.L("PORTAL_ACK_OK", info))
@@ -1488,20 +1686,23 @@ local function RenderPublicPortal(c, track)
             }
             if _G.C_Timer and _G.C_Timer.After then
                 local expectedId = reqId
-                _G.C_Timer.After(5, function()
+                _G.C_Timer.After(4, function()
                     if portalPending and portalPending.reqId == expectedId then
                         local destName = portalPending.dest
                         portalPending = nil
                         if statusLblA and statusLblA.SetText then
-                            statusLblA:SetTextColor(unpack(DS.COLORS.CRIMSON_BRIGHT))
-                            statusLblA:SetText(DS.L("PORTAL_TIMEOUT", destName))
+                            statusLblA:SetTextColor(unpack(DS.COLORS.GOLD_BRIGHT))
+                            statusLblA:SetText(DS.T(
+                                destName .. " está desconectado. Guardado en tu cola automática — o pulsa 'Enviar por Buzón (Offline)' en un buzón para entrega 100% garantizada.",
+                                destName .. " is offline. Saved in auto-retry queue — or click 'Send via Mail (Offline)' at a mailbox for 100% guaranteed delivery."
+                            ))
                         end
-                        DS.Print(DS.L("PORTAL_TIMEOUT", destName))
                     end
                 end)
             end
         end))
         sendA:SetPoint("TOPLEFT", 0, y)
+        mailBtnA:SetPoint("LEFT", sendA, "RIGHT", 10, 0)
     end
 end
 
