@@ -310,27 +310,6 @@ function DS.Debug(msg)
     end
 end
 
--- Taint-free chat bar pre-fill helper (100% safe on WoW Forever 16001 / 12.0 engine; NEVER calls protected APIs)
-function DS.OpenChatCommand(text)
-    text = DS.SafeStr(text, "")
-    if text == "" then return false end
-    if _G.ChatFrameUtil and _G.ChatFrameUtil.OpenChat then
-        pcall(_G.ChatFrameUtil.OpenChat, text)
-        return true
-    elseif _G.ChatFrame_OpenChat then
-        pcall(_G.ChatFrame_OpenChat, text)
-        return true
-    elseif _G.DEFAULT_CHAT_FRAME and _G.DEFAULT_CHAT_FRAME.editBox then
-        local eb = _G.DEFAULT_CHAT_FRAME.editBox
-        if _G.ChatEdit_ActivateChat then pcall(_G.ChatEdit_ActivateChat, eb) end
-        if eb.SetText then pcall(eb.SetText, eb, text) end
-        if eb.Show then pcall(eb.Show, eb) end
-        if eb.SetFocus then pcall(eb.SetFocus, eb) end
-        return true
-    end
-    return false
-end
-
 -- ============================================================================
 -- Guild Hierarchy (8 Fixed English Ranks, Strict Top-Down Control)
 -- ============================================================================
@@ -478,6 +457,7 @@ DS.DEFAULTS_CHAR = {
     oathSignedAt = 0,
     oathVersion = "",
     seenGuides = {},        -- [tabKey] = true
+    seenBountyIds = {},     -- [bountyId] = seenTimestamp (tracks unseen gold contracts for login/sidebar alerts)
     trialBranch = "COMBAT", -- "COMBAT" or "HEALER"
     lastApplication = nil,  -- { id, branch, officer, status = "QUEUED"|"MAILED"|"RECEIVED", ts }
     prospect = {

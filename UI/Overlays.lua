@@ -878,6 +878,64 @@ function DS.Overlays.ShowDiscordModal(isRecruitAccepted, officerName, customUrl)
     if box.HighlightText then pcall(box.HighlightText, box) end
 end
 
+local copyNameModalFrame
+
+function DS.Overlays.ShowCopyNameModal(playerName)
+    if not DS.IsCommand() then return end
+    local cleanName = DS.NormalizeName(DS.SafeStr(playerName, ""))
+    if cleanName == "" then return end
+
+    if not copyNameModalFrame then
+        local f = DS.UI.CreatePanel("DreadSyndicateCopyNameModal", _G.UIParent, 360, 152, DS.COLORS.OBSIDIAN, DS.COLORS.GOLD, 2)
+        f:SetPoint("CENTER")
+        f:SetFrameStrata("DIALOG")
+        f:SetMovable(true)
+        f:EnableMouse(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", f.StartMoving)
+        f:SetScript("OnDragStop", f.StopMovingOrSizing)
+        f.content = _G.CreateFrame("Frame", nil, f)
+        f.content:SetPoint("TOPLEFT", 14, -14)
+        f.content:SetPoint("BOTTOMRIGHT", -14, 14)
+        copyNameModalFrame = f
+    end
+
+    local f = copyNameModalFrame
+    DS.UI.ClearChildren(f.content)
+    local track = function(w) return DS.UI.TrackChild(f.content, w) end
+    local c = f.content
+
+    local title = track(DS.UI.CreateLabel(c, DS.T("COPIAR NOMBRE DEL JUGADOR", "COPY PLAYER NAME"), 12, DS.COLORS.GOLD_BRIGHT, "CENTER"))
+    title:SetPoint("TOP", 0, 0)
+
+    local sub = track(DS.UI.CreateLabel(c,
+        DS.T("Pulsa Ctrl + C para copiar su nombre y apellido exactos.", "Press Ctrl + C to copy their exact full name."),
+        10, DS.COLORS.STEEL_DIM, "CENTER"))
+    sub:SetWidth(320)
+    sub:SetPoint("TOP", title, "BOTTOM", 0, -6)
+
+    local box = track(DS.UI.CreateInput(c, 326, 28, nil))
+    box:SetPoint("TOP", sub, "BOTTOM", 0, -10)
+    box:SetText(cleanName)
+    box:SetScript("OnTextChanged", function(self)
+        if self:GetText() ~= cleanName then
+            self:SetText(cleanName)
+            if self.HighlightText then self:HighlightText() end
+        end
+    end)
+    box:SetScript("OnEscapePressed", function() f:Hide() end)
+    box:SetScript("OnEditFocusGained", function(self)
+        if self.HighlightText then self:HighlightText() end
+    end)
+
+    local closeBtn = track(DS.UI.CreateButton(c, DS.L("CLOSE"), 120, 26, "gold", function() f:Hide() end))
+    closeBtn:SetPoint("BOTTOM", 0, 2)
+
+    f:Show()
+    if box.SetFocus then pcall(box.SetFocus, box) end
+    if box.HighlightText then pcall(box.HighlightText, box) end
+end
+
 -- ============================================================================
 -- 8. Draggable Compact In-Game Floating Mini-HUD
 -- ============================================================================

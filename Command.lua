@@ -66,8 +66,57 @@ end
 -- Public Portal Submissions (Auto Multi-Officer Routing: Lord, Consul, Commander)
 -- ============================================================================
 
-local silentRetryUntil = {} -- [lowerDest] = expiryTimestamp
+local silentRetryUntil = {}     -- [lowerDest] = expiryTimestamp
+local onlineStatusBySender = {} -- [lowerDest] = { state = "CHECKING"|"ONLINE"|"OFFLINE", hasAddon = bool, ts = number }
+local onlineProbeTimers = {}    -- [lowerDest] = token
+local probeNotify = {}          -- [lowerDest] = true when manual check requested chat feedback
+local probeDisplayNames = {}    -- [lowerDest] = normalized full name
+local probeSeq = 0
 local sysFilterInstalled = false
+
+local function MarkSenderOnline(senderName, hasAddon)
+    local clean = DS.NormalizeName(DS.SafeStr(senderName, ""))
+    if clean == "" then return end
+    local key = clean:lower()
+    local wasNotify = probeNotify[key]
+    onlineProbeTimers[key] = nil
+    probeNotify[key] = nil
+    onlineStatusBySender[key] = { state = "ONLINE", hasAddon = (hasAddon == true), ts = DS.Now() }
+    if wasNotify then
+        DS.Print("|cFF4ADE80" .. DS.T(
+            "● " .. clean .. " está CONECTADO ahora mismo.",
+            "● " .. clean .. " is ONLINE right now."
+        ) .. "|r")
+    end
+end
+
+local function HandleOfflineSystemMessage(msg)
+    if not msg or DS.IsSecret(msg) then return false end
+    local now = DS.Now()
+    local lowerMsg = tostring(msg):lower()
+    local matched = false
+    for destLower, untilTs in pairs(silentRetryUntil) do
+        if now <= untilTs and lowerMsg:find(destLower, 1, true) then
+            matched = true
+            if onlineProbeTimers[destLower] then
+                onlineProbeTimers[destLower] = nil
+                onlineStatusBySender[destLower] = { state = "OFFLINE", hasAddon = false, ts = now }
+                if probeNotify[destLower] then
+                    probeNotify[destLower] = nil
+                    local disp = probeDisplayNames[destLower] or destLower
+                    DS.Print("|cFF8A8680" .. DS.T(
+                        "○ " .. disp .. " está desconectado ahora mismo (puedes enviarle el Discord por buzón).",
+                        "○ " .. disp .. " is currently offline (you can send the Discord invite via mailbox)."
+                    ) .. "|r")
+                end
+                DS.FireCallback("COMMAND_UPDATED")
+            end
+        elseif now > untilTs then
+            silentRetryUntil[destLower] = nil
+        end
+    end
+    return matched
+end
 
 local function InstallOfflineWhisperFilter()
     if sysFilterInstalled then return end
@@ -75,18 +124,41 @@ local function InstallOfflineWhisperFilter()
     if not addFilter then return end
     sysFilterInstalled = true
     pcall(addFilter, "CHAT_MSG_SYSTEM", function(_, _, msg)
-        if not msg or DS.IsSecret(msg) then return false end
-        local now = DS.Now()
-        local lowerMsg = tostring(msg):lower()
-        for destLower, untilTs in pairs(silentRetryUntil) do
-            if now <= untilTs and lowerMsg:find(destLower, 1, true) then
-                return true -- Suppress offline whisper error during silent multi-officer fanout / outbox retry
-            elseif now > untilTs then
-                silentRetryUntil[destLower] = nil
-            end
-        end
-        return false
+        return HandleOfflineSystemMessage(msg)
     end)
+end
+
+local sysOfflineEvt = _G.CreateFrame("Frame")
+sysOfflineEvt:RegisterEvent("CHAT_MSG_SYSTEM")
+sysOfflineEvt:SetScript("OnEvent", function(_, _, msg)
+    HandleOfflineSystemMessage(msg)
+end)
+
+local function StartOnlineProbe(targetName, notifyInChat)
+    local target = DS.NormalizeName(DS.SafeStr(targetName, ""))
+    if target == "" then return false end
+    local key = target:lower()
+    local now = DS.Now()
+    probeSeq = probeSeq + 1
+    local token = probeSeq
+
+    InstallOfflineWhisperFilter()
+    probeDisplayNames[key] = target
+    onlineProbeTimers[key] = token
+    if notifyInChat then probeNotify[key] = true end
+    onlineStatusBySender[key] = { state = "CHECKING", hasAddon = false, ts = now }
+    silentRetryUntil[key] = now + 3
+
+    if _G.C_Timer and _G.C_Timer.After then
+        _G.C_Timer.After(1.6, function()
+            if onlineProbeTimers[key] == token then
+                -- WoW server accepted the whisper without returning ERR_CHAT_PLAYER_NOT_FOUND_S -> Player is ONLINE!
+                MarkSenderOnline(target, false)
+                DS.FireCallback("COMMAND_UPDATED")
+            end
+        end)
+    end
+    return true
 end
 
 function DS.Command.SyncKnownOfficersFromRoster()
@@ -556,21 +628,25 @@ function DS.Command.ApproveHireToBoard(id)
     return false
 end
 
-function DS.Command.InviteApplicant(id)
-    if not DS.IsCommand() or not DS.db then return false end
+function DS.Command.GetApplicantOnlineStatus(senderName)
+    local clean = DS.NormalizeName(DS.SafeStr(senderName, ""))
+    if clean == "" then return nil end
+    local rec = onlineStatusBySender[clean:lower()]
+    if rec and (DS.Now() - (rec.ts or 0)) <= 180 then
+        return rec
+    end
+    return nil
+end
+
+function DS.Command.CheckApplicantOnline(id, silent)
+    if not DS.IsCommand() or not DS.db or not DS.db.applications then return false end
     for i = 1, #DS.db.applications do
         local app = DS.db.applications[i]
-        if app.id == id and app.kind == "APPLY" and app.sender and app.sender ~= "" then
+        if app.id == id and app.sender and app.sender ~= "" then
             local target = DS.NormalizeName(app.sender)
-            -- WoW 12.0 / 16001 strictly forbids addons from calling C_GuildInfo.Invite / GuildInvite directly.
-            -- Pre-filling the player's own chat bar with "/ginvite <Full Name>" is 100% taint-free & ToS-safe!
-            DS.OpenChatCommand("/ginvite " .. target)
-            app.invitedAt = DS.Now()
-            app.unread = false
-            DS.Print(DS.T(
-                "Chat preparado con '/ginvite " .. target .. "' — pulsa Enter si está conectado.",
-                "Chat pre-filled with '/ginvite " .. target .. "' — press Enter if they are online."
-            ))
+            if not silent then app.unread = false end
+            StartOnlineProbe(target, not silent)
+            DS.Comm.SendWhisper(target, "PING_ON", { app.id }, 1)
             DS.FireCallback("COMMAND_UPDATED")
             return true, target
         end
@@ -700,9 +776,8 @@ function DS.Command.AcceptApplicantWithDiscord(id)
                 })
             end
 
-            -- 1) Attempt instant silent whisper in case the recruit is online right now
-            InstallOfflineWhisperFilter()
-            silentRetryUntil[target:lower()] = now + 2
+            -- 1) Probe online state & attempt instant silent whisper in case the recruit is online right now
+            StartOnlineProbe(target, false)
             DS.Comm.SendWhisper(target, "APP_WELCOME", { app.id, DS.player.name, inviteUrl }, 1)
 
             -- 2) If Officer is standing at a Mailbox right now, pre-fill the Discord welcome letter immediately!
@@ -845,6 +920,9 @@ end)
 
 DS.Comm.Register("PORTAL", function(fields, sender, channel)
     if not DS.IsCommand() then return end
+    if channel == "WHISPER" then
+        MarkSenderOnline(sender, true)
+    end
     local ok, reqId = DS.Command._ReceivePortalSubmission(fields, sender, channel)
     if ok and channel == "WHISPER" then
         -- Send instant delivery ACK + up-to-date Command officer roster back to the external client
@@ -857,6 +935,18 @@ DS.Comm.Register("PORTAL", function(fields, sender, channel)
         relay[13] = fields[13] or ""
         DS.Comm.SendGuild("PORTAL_SYNC", relay)
     end
+end)
+
+DS.Comm.Register("PING_ON", function(fields, sender)
+    if not sender or sender == "" then return end
+    DS.Comm.SendWhisper(sender, "PONG_ON", { fields and fields[1] or "", DS.player.name }, 1)
+end)
+
+DS.Comm.Register("PONG_ON", function(fields, sender)
+    if not DS.IsCommand() then return end
+    local who = (fields and fields[2] and fields[2] ~= "") and fields[2] or sender
+    MarkSenderOnline(who, true)
+    DS.FireCallback("COMMAND_UPDATED")
 end)
 
 DS.Comm.Register("CMD_LIST", function(fields)
@@ -946,6 +1036,7 @@ DS.Comm.Register("APP_WELCOME_ACK", function(fields, sender)
     if not DS.IsCommand() or not DS.db then return end
     local appId = fields[1] or ""
     local recruitName = DS.NormalizeName((fields[2] and fields[2] ~= "") and fields[2] or sender)
+    MarkSenderOnline(recruitName, true)
 
     if DS.db.welcomeOutbox then
         for i = #DS.db.welcomeOutbox, 1, -1 do

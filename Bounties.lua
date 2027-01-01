@@ -287,6 +287,108 @@ function DS.Bounties.PublishManualVendetta(targetName, targetClass, mapID, notes
     return entry
 end
 
+local function MarkBountySeen(bountyId)
+    if not DS.char or not bountyId or bountyId == "" then return end
+    DS.char.seenBountyIds = DS.char.seenBountyIds or {}
+    local now = DS.Now()
+    DS.char.seenBountyIds[bountyId] = now
+    for k, ts in pairs(DS.char.seenBountyIds) do
+        if (now - (tonumber(ts) or 0)) > (14 * 86400) then
+            DS.char.seenBountyIds[k] = nil
+        end
+    end
+end
+
+function DS.Bounties.GetActiveGoldContractSummary()
+    local sum = { active = 0, unseen = 0, totalGold = 0 }
+    if not DS.db or not DS.db.bounties then return sum end
+    CleanupExpired()
+    local seen = (DS.char and DS.char.seenBountyIds) or {}
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b and b.kind == "BOUNTY" and b.status == "ACTIVE" then
+            sum.active = sum.active + 1
+            sum.totalGold = sum.totalGold + (tonumber(b.gold) or 0)
+            if not seen[b.id] then
+                sum.unseen = sum.unseen + 1
+            end
+        end
+    end
+    return sum
+end
+
+function DS.Bounties.MarkAllActiveSeen()
+    if not DS.db or not DS.db.bounties or not DS.char then return 0 end
+    local marked = 0
+    DS.char.seenBountyIds = DS.char.seenBountyIds or {}
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b and b.kind == "BOUNTY" and b.status == "ACTIVE" and b.id and not DS.char.seenBountyIds[b.id] then
+            MarkBountySeen(b.id)
+            marked = marked + 1
+        end
+    end
+    return marked
+end
+
+local function AnnounceNewGoldContract(entry, isPublisher)
+    if not entry or entry.kind ~= "BOUNTY" then return end
+    MarkBountySeen(entry.id)
+    -- Strict rank isolation: external players & Prospects never receive guild contract alerts
+    if not DS.IsMember() or DS.IsProspect() then return end
+
+    local gold = tonumber(entry.gold) or 0
+    local hunterGold = DS.Bounties.GetSplit(gold, DS.player.rankLvl)
+    local isVIP = DS.Bounties.IsVIPContract(entry)
+    local zName = DS.Data.GetZoneName(entry.mapID, entry.zoneText)
+
+    if isPublisher then
+        DS.Print("|cFFF0C759" .. DS.T(
+            "¡Contrato sobre " .. entry.target .. " (" .. gold .. "g) publicado y anunciado en pantalla a toda la hermandad!",
+            "Contract on " .. entry.target .. " (" .. gold .. "g) published and announced on screen to the entire guild!"
+        ) .. "|r")
+        if DS.Overlays and DS.Overlays.ShowBanner then
+            DS.Overlays.ShowBanner(
+                DS.T("CONTRATO PUBLICADO A LA HERMANDAD", "CONTRACT BROADCAST TO GUILD"),
+                string.format("%s  —  %dg", entry.target, gold),
+                DS.T("Todos los miembros conectados acaban de recibir el aviso · ", "All online members just received the alert · ") .. zName,
+                DS.COLORS.GOLD_BRIGHT,
+                DS.T("Ver Tablón", "View Board"),
+                function() DS.FireCallback("OPEN_BOUNTIES_TAB", "BOUNTY") end,
+                nil, nil, 8.0
+            )
+        end
+        return
+    end
+
+    if DS.db and DS.db.config and DS.db.config.playSounds and _G.PlaySound then
+        pcall(_G.PlaySound, 8959, "Master")
+    end
+
+    DS.Print("|cFFF0C759" .. DS.T("¡NUEVO CONTRATO DE ORO! ", "NEW GOLD CONTRACT! ") .. "|r"
+        .. entry.target .. " · |cFFF0C759" .. gold .. "g|r ("
+        .. DS.T("Tu parte: ", "Your cut: ") .. hunterGold .. "g) · " .. zName)
+
+    if DS.Overlays and DS.Overlays.ShowBanner then
+        local cat = isVIP
+            and DS.T("NUEVO CONTRATO VIP · REAPER+", "NEW VIP CONTRACT · REAPER+")
+            or  DS.T("NUEVO CONTRATO DEL SINDICATO", "NEW SYNDICATE CONTRACT")
+        local title = string.format("%s  —  %dg  (%s %dg)",
+            entry.target, gold, DS.T("Tu parte:", "Your cut:"), hunterGold)
+        local sub = string.format("%s: %s  ·  %s: %s",
+            DS.T("Zona", "Zone"), zName, DS.T("Cliente", "Client"), entry.client or "—")
+        DS.Overlays.ShowBanner(
+            cat,
+            title,
+            sub,
+            DS.COLORS.GOLD_BRIGHT,
+            DS.T("Ver Contrato", "View Contract"),
+            function() DS.FireCallback("OPEN_BOUNTIES_TAB", "BOUNTY") end,
+            nil, nil, 10.0
+        )
+    end
+end
+
 function DS.Bounties.PublishContract(data)
     if not DS.IsCommand() then return nil, "NO_PERM" end
     local targetName = DS.NormalizeName(data.target or "")
@@ -323,7 +425,7 @@ function DS.Bounties.PublishContract(data)
     DS.Comm.SendGuild("BNT_ADD", {
         entry.id, "BOUNTY", entry.service, entry.target, entry.targetClass, tostring(entry.targetLevel),
         tostring(entry.gold), entry.client, entry.postedBy, tostring(entry.mapID), tostring(entry.x), tostring(entry.y),
-        tostring(entry.layerID), entry.notes, entry.targetRace, entry.reqId,
+        tostring(entry.layerID), entry.notes, entry.targetRace, entry.reqId, entry.zoneText, tostring(entry.expiresAt),
     })
     -- Notify external client that their contract is now live & being hunted
     if clientName ~= "" and not DS.IsSamePlayer(clientName, DS.player.name) then
@@ -335,6 +437,7 @@ function DS.Bounties.PublishContract(data)
         end
     end
     DS.FireCallback("BOUNTIES_UPDATED")
+    AnnounceNewGoldContract(entry, true)
     return entry
 end
 
@@ -713,11 +816,13 @@ DS.Comm.Register("BNT_ADD", function(fields, sender)
             return
         end
     end
-    table.insert(DS.db.bounties, 1, {
+    local newEntry = {
         id = id,
+        reqId = fields[16] or "",
         kind = kind,
         service = fields[3] or "KILL",
         status = "ACTIVE",
+        paymentStatus = "NA",
         target = target,
         targetClass = fields[5] or "",
         targetLevel = tonumber(fields[6]) or 60,
@@ -726,16 +831,21 @@ DS.Comm.Register("BNT_ADD", function(fields, sender)
         client = fields[8] or sender,
         postedBy = fields[9] or sender,
         mapID = tonumber(fields[10]) or 0,
+        zoneText = fields[17] or "",
         x = tonumber(fields[11]) or 0,
         y = tonumber(fields[12]) or 0,
-        layerID = 0,
+        layerID = tonumber(fields[13]) or 0,
         notes = fields[14] or "",
         createdAt = DS.Now(),
-        spottedAt = DS.Now(),
-        expiresAt = DS.Now() + ((kind == "BOUNTY") and (7 * 86400) or (48 * 3600)),
+        spottedAt = (kind == "VENDETTA") and DS.Now() or 0,
+        expiresAt = tonumber(fields[18]) or (DS.Now() + 48 * 3600),
         hunters = {},
-    })
+    }
+    table.insert(DS.db.bounties, 1, newEntry)
     DS.FireCallback("BOUNTIES_UPDATED")
+    if kind == "BOUNTY" then
+        AnnounceNewGoldContract(newEntry, false)
+    end
 end)
 
 DS.Comm.Register("BNT_CLM", function(fields, sender)
@@ -1280,7 +1390,234 @@ DS.Comm.Register("SOS", function(fields, sender)
     DS.FireCallback("SOS_ALERT", sos)
 end)
 
+-- ============================================================================
+-- Offline Guildmate Active Contract Sync & Unseen Contract Login Alert
+-- ============================================================================
+
+local unseenAlertDeferredCombat = false
+local didBountySyncReq = false
+
+function DS.Bounties.CheckUnseenContractsAlert()
+    if not DS.db or not DS.char or not DS.IsMember() or DS.IsProspect() then return false end
+
+    local inCombat = _G.InCombatLockdown and DS.SafeBool(_G.InCombatLockdown(), false) or false
+    if inCombat then
+        unseenAlertDeferredCombat = true
+        return false
+    end
+    unseenAlertDeferredCombat = false
+
+    -- If a higher-priority banner (e.g. Leader Inbox alert) is currently displayed, wait cleanly
+    local activeBanner = _G.DreadSyndicateBroadcastBanner
+    if activeBanner and activeBanner.IsShown and activeBanner:IsShown() and _G.C_Timer and _G.C_Timer.After then
+        _G.C_Timer.After(9.5, function() DS.Bounties.CheckUnseenContractsAlert() end)
+        return false
+    end
+
+    CleanupExpired()
+    DS.char.seenBountyIds = DS.char.seenBountyIds or {}
+    local unseen = {}
+    local totalGold = 0
+    for i = 1, #(DS.db.bounties or {}) do
+        local b = DS.db.bounties[i]
+        if b and b.kind == "BOUNTY" and b.status == "ACTIVE" and b.id and not DS.char.seenBountyIds[b.id] then
+            unseen[#unseen + 1] = b
+            totalGold = totalGold + (tonumber(b.gold) or 0)
+        end
+    end
+    if #unseen == 0 then return false end
+
+    for i = 1, #unseen do
+        MarkBountySeen(unseen[i].id)
+    end
+
+    if DS.db.config and DS.db.config.playSounds and _G.PlaySound then
+        pcall(_G.PlaySound, 8959, "Master")
+    end
+
+    if #unseen == 1 then
+        local b = unseen[1]
+        local gold = tonumber(b.gold) or 0
+        local hunterGold = DS.Bounties.GetSplit(gold, DS.player.rankLvl)
+        local zName = DS.Data.GetZoneName(b.mapID, b.zoneText)
+        local isVIP = DS.Bounties.IsVIPContract(b)
+        DS.Print("|cFFF0C759" .. DS.T("Contrato activo disponible: ", "Active contract available: ") .. "|r"
+            .. (b.target or "") .. " · |cFFF0C759" .. gold .. "g|r ("
+            .. DS.T("Tu parte: ", "Your cut: ") .. hunterGold .. "g) · " .. zName)
+        if DS.Overlays and DS.Overlays.ShowBanner then
+            DS.Overlays.ShowBanner(
+                isVIP and DS.T("CONTRATO VIP ACTIVO · REAPER+", "ACTIVE VIP CONTRACT · REAPER+")
+                      or  DS.T("CONTRATO ACTIVO DISPONIBLE", "ACTIVE CONTRACT AVAILABLE"),
+                string.format("%s  —  %dg  (%s %dg)", b.target or "", gold, DS.T("Tu parte:", "Your cut:"), hunterGold),
+                string.format("%s: %s  ·  %s: %s", DS.T("Zona", "Zone"), zName, DS.T("Cliente", "Client"), b.client or "—"),
+                DS.COLORS.GOLD_BRIGHT,
+                DS.T("Ver Contrato", "View Contract"),
+                function() DS.FireCallback("OPEN_BOUNTIES_TAB", "BOUNTY") end,
+                nil, nil, 11.0
+            )
+        end
+    else
+        DS.Print("|cFFF0C759" .. DS.T(
+            "¡Hay " .. #unseen .. " contratos de oro activos (" .. totalGold .. "g en total) en el Tablón del Sindicato!",
+            "There are " .. #unseen .. " active gold contracts (" .. totalGold .. "g total) on the Syndicate Board!"
+        ) .. "|r")
+        if DS.Overlays and DS.Overlays.ShowBanner then
+            DS.Overlays.ShowBanner(
+                DS.T(#unseen .. " CONTRATOS DE ORO ACTIVOS", #unseen .. " ACTIVE GOLD CONTRACTS"),
+                DS.T("Botín total en juego: " .. totalGold .. "g", "Total bounty pool: " .. totalGold .. "g"),
+                DS.T("Publicados mientras estabas desconectado · ¡Reclama tu caza!", "Published while you were offline · Claim your hunt!"),
+                DS.COLORS.GOLD_BRIGHT,
+                DS.T("Ver Contratos", "View Contracts"),
+                function() DS.FireCallback("OPEN_BOUNTIES_TAB", "BOUNTY") end,
+                nil, nil, 11.0
+            )
+        end
+    end
+    DS.FireCallback("BOUNTIES_UPDATED")
+    return true
+end
+
+local bntCombatEvt = _G.CreateFrame("Frame")
+bntCombatEvt:RegisterEvent("PLAYER_REGEN_ENABLED")
+bntCombatEvt:SetScript("OnEvent", function()
+    if unseenAlertDeferredCombat then
+        DS.Bounties.CheckUnseenContractsAlert()
+    end
+end)
+
+DS.Comm.Register("BNT_SYNC_REQ", function(_, sender)
+    if not DS.IsMember() or not DS.db or not DS.db.bounties or DS.IsSamePlayer(sender, DS.player.name) then return end
+    CleanupExpired()
+    local activeList = {}
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b and b.kind == "BOUNTY" and b.status == "ACTIVE" then
+            activeList[#activeList + 1] = b
+            if #activeList >= 6 then break end
+        end
+    end
+    if #activeList == 0 then return end
+
+    local function SendActiveSnapshot()
+        for i = 1, #activeList do
+            local b = activeList[i]
+            local hParts = {}
+            for j = 1, #(b.hunters or {}) do
+                local h = b.hunters[j]
+                if h and h.name then
+                    hParts[#hParts + 1] = string.format("%s~%d~%d", h.name, tonumber(h.rankLvl) or 5, tonumber(h.claimedAt) or DS.Now())
+                end
+            end
+            DS.Comm.SendWhisper(sender, "BNT_SYNC_RES", {
+                b.id or "",
+                "BOUNTY",
+                b.service or "KILL",
+                b.target or "",
+                b.targetClass or "",
+                tostring(b.targetLevel or 60),
+                tostring(b.gold or 0),
+                b.client or "",
+                b.postedBy or "",
+                tostring(b.mapID or 0),
+                tostring(b.x or 0),
+                tostring(b.y or 0),
+                tostring(b.layerID or 0),
+                b.notes or "",
+                b.targetRace or "",
+                b.reqId or "",
+                b.zoneText or "",
+                tostring(b.expiresAt or (DS.Now() + 48 * 3600)),
+                table.concat(hParts, ";"),
+                tostring(b.createdAt or DS.Now()),
+            })
+        end
+    end
+
+    -- Command officers reply fastest; regular members stagger slightly to avoid duplicate whisper bursts
+    if not DS.IsCommand() and _G.C_Timer and _G.C_Timer.After then
+        _G.C_Timer.After(0.9, SendActiveSnapshot)
+    else
+        SendActiveSnapshot()
+    end
+end)
+
+DS.Comm.Register("BNT_SYNC_RES", function(fields, sender)
+    if not DS.IsMember() or not DS.db or DS.IsSamePlayer(sender, DS.player.name) then return end
+    local id = fields[1] or ""
+    if id == "" then return end
+    DS.db.bounties = DS.db.bounties or {}
+    for i = 1, #DS.db.bounties do
+        if DS.db.bounties[i].id == id then return end
+    end
+
+    local hunters = {}
+    local hBlob = DS.SafeStr(fields[19], "")
+    for tok in hBlob:gmatch("[^;]+") do
+        local hName, rStr, cStr = tok:match("^([^~]+)~(%d+)~(%d+)$")
+        if hName and hName ~= "" then
+            hunters[#hunters + 1] = {
+                name = DS.NormalizeName(hName),
+                rankLvl = tonumber(rStr) or 5,
+                claimedAt = tonumber(cStr) or DS.Now(),
+            }
+        end
+    end
+
+    table.insert(DS.db.bounties, 1, {
+        id = id,
+        reqId = fields[16] or "",
+        kind = "BOUNTY",
+        service = fields[3] or "KILL",
+        status = "ACTIVE",
+        paymentStatus = "NA",
+        target = DS.NormalizeName(fields[4] or ""),
+        targetClass = fields[5] or "",
+        targetLevel = tonumber(fields[6]) or 60,
+        targetRace = fields[15] or "",
+        gold = tonumber(fields[7]) or 0,
+        client = fields[8] or "",
+        postedBy = fields[9] or sender,
+        mapID = tonumber(fields[10]) or 0,
+        zoneText = fields[17] or "",
+        x = tonumber(fields[11]) or 0,
+        y = tonumber(fields[12]) or 0,
+        layerID = tonumber(fields[13]) or 0,
+        notes = fields[14] or "",
+        createdAt = tonumber(fields[20]) or DS.Now(),
+        spottedAt = 0,
+        expiresAt = tonumber(fields[18]) or (DS.Now() + 48 * 3600),
+        hunters = hunters,
+    })
+    DS.FireCallback("BOUNTIES_UPDATED")
+    if _G.C_Timer and _G.C_Timer.After then
+        _G.C_Timer.After(0.5, function() DS.Bounties.CheckUnseenContractsAlert() end)
+    else
+        DS.Bounties.CheckUnseenContractsAlert()
+    end
+end)
+
+local function ScheduleMemberBountyLoginSync()
+    if not DS.IsMember() or DS.IsProspect() or didBountySyncReq then return end
+    didBountySyncReq = true
+    if _G.C_Timer and _G.C_Timer.After then
+        _G.C_Timer.After(3.8, function()
+            if DS.IsMember() and not DS.IsProspect() then
+                DS.Comm.SendGuild("BNT_SYNC_REQ", { DS.VERSION }, 20)
+            end
+        end)
+        _G.C_Timer.After(5.2, function()
+            DS.Bounties.CheckUnseenContractsAlert()
+        end)
+    else
+        DS.Bounties.CheckUnseenContractsAlert()
+    end
+end
+
 DS.RegisterCallback("DB_READY", function()
     DS.Bounties.DeduplicateVendettas()
 end)
+
+DS.RegisterCallback("CORE_LOGIN", ScheduleMemberBountyLoginSync)
+DS.RegisterCallback("ROSTER_UPDATED", ScheduleMemberBountyLoginSync)
+DS.RegisterCallback("PLAYER_INFO_UPDATED", ScheduleMemberBountyLoginSync)
 

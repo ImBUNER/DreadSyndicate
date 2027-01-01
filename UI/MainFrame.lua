@@ -429,6 +429,9 @@ local function RenderBounties(c, track)
     end
 
     if DS.Bounties and DS.Bounties.DeduplicateVendettas then DS.Bounties.DeduplicateVendettas() end
+    if subState.bountyFilter == "BOUNTY" and DS.Bounties and DS.Bounties.MarkAllActiveSeen then
+        DS.Bounties.MarkAllActiveSeen()
+    end
     -- Count active contracts, vendettas, and executed history for subtab badges
     local cntBnt, cntVend, cntHist = 0, 0, 0
     for i = 1, #DS.db.bounties do
@@ -1338,36 +1341,25 @@ local function RenderCommand(c, track)
             for i = 1, #pageItems do
                 local app = pageItems[i]
                 local borderCol = app.archived and DS.COLORS.BORDER or (app.unread and DS.COLORS.GOLD_BRIGHT or DS.COLORS.CRIMSON_BORDER)
-                local card = track(DS.UI.CreateCard(c, 632, 74, borderCol))
+                local card = track(DS.UI.CreateCard(c, 632, 78, borderCol))
                 card:SetPoint("TOPLEFT", 0, y)
 
                 local newTag = (app.unread and not app.archived) and DS.T("|cFFF0C759[NUEVO]|r ", "|cFFF0C759[NEW]|r ") or ""
-                local discBadge = ""
-                if app.kind ~= "HIRE" then
-                    if app.discordDeliveredOnline then
-                        discBadge = DS.T(" |cFF5865F2· DISCORD ENVIADO|r", " |cFF5865F2· DISCORD SENT|r")
-                    elseif app.discordMailedAt then
-                        discBadge = DS.T(" |cFF5865F2· DISCORD POR CORREO|r", " |cFF5865F2· DISCORD MAILED|r")
-                    elseif app.acceptedAt then
-                        discBadge = DS.T(" |cFF5865F2· PEND. BUZÓN DISCORD|r", " |cFF5865F2· DISCORD MAIL QUEUED|r")
-                    end
-                end
-                local invBadge = (app.kind ~= "HIRE" and app.invitedAt) and DS.T(" |cFF60A5FA· INVITADO|r", " |cFF60A5FA· INVITED|r") or ""
                 local kindTag = (app.kind == "HIRE")
                     and DS.T("|cFFF0C759[CONTRATO]|r", "|cFFF0C759[CONTRACT]|r")
-                    or  (DS.T("|cFF4ADE80[POSTULACIÓN]|r", "|cFF4ADE80[APPLICATION]|r") .. discBadge .. invBadge)
+                    or  DS.T("|cFF4ADE80[POSTULACIÓN]|r", "|cFF4ADE80[APPLICATION]|r")
                 local meta = DS.Data.FormatUnitMeta(app.senderLevel, app.senderClass, app.senderRace)
                 local metaPart = (meta ~= "") and (" (" .. meta .. ")") or ""
                 local targetPart = (app.kind == "HIRE")
                     and (app.target ~= "" and app.target or app.service)
-                    or  ((app.service == "HEALER") and DS.T("Rama: Sanador", "Branch: Healer") or DS.T("Rama: Combate", "Branch: Combat"))
+                    or  ((app.service == "HEALER") and DS.T("Sanador", "Healer") or DS.T("Combate", "Combat"))
                 local zonePart = (app.zoneText and app.zoneText ~= "") and (" · " .. app.zoneText) or ""
 
                 local hdr = DS.UI.CreateLabel(card, string.format("%s%s  %s%s  ->  %s%s%s",
                     newTag, kindTag, app.sender or "", metaPart, targetPart,
                     (app.gold or 0) > 0 and (" · |cFFC49B3E" .. tostring(app.gold) .. "g|r") or "", zonePart), 11, DS.COLORS.BONE, "LEFT")
                 hdr:SetPoint("TOPLEFT", 10, -8)
-                hdr:SetWidth(536)
+                hdr:SetWidth(546)
 
                 if app.ts and app.ts > 0 then
                     local agoLbl = DS.UI.CreateLabel(card, DS.FormatTimeAgo(app.ts), 9, DS.COLORS.STEEL_DIM, "RIGHT")
@@ -1376,12 +1368,18 @@ local function RenderCommand(c, track)
 
                 local noteText = (app.notes and app.notes ~= "") and app.notes or DS.T("(Sin nota adicional)", "(No additional note)")
                 local nLbl = DS.UI.CreateLabel(card, noteText, 10, DS.COLORS.STEEL_DIM, "LEFT")
-                nLbl:SetPoint("TOPLEFT", 10, -27)
+                nLbl:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 0, -4)
                 nLbl:SetWidth(612)
 
                 if app.kind == "HIRE" and not app.archived then
                     local pub = DS.UI.CreateButton(card, DS.T("Publicar", "Publish"), 76, 20, "gold", function() DS.Command.ApproveHireToBoard(app.id) end)
                     pub:SetPoint("BOTTOMLEFT", 10, 7)
+                    if app.unread then
+                        local rdBtn = DS.UI.CreateButton(card, DS.T("Leído", "Read"), 58, 20, "ghost", function()
+                            DS.Command.MarkAppRead(app.id)
+                        end)
+                        rdBtn:SetPoint("BOTTOMLEFT", 92, 7)
+                    end
                 elseif app.kind == "APPLY" and not app.archived then
                     local discLbl = (app.discordDeliveredOnline or app.discordMailedAt)
                         and DS.T("Reenviar Discord", "Resend Discord")
@@ -1391,22 +1389,50 @@ local function RenderCommand(c, track)
                     end)
                     accBtn:SetPoint("BOTTOMLEFT", 10, 7)
 
-                    local invLbl = app.invitedAt and DS.T("Re-invitar", "Re-invite") or DS.T("Invitar al Clan", "Invite to Guild")
-                    local invBtn = DS.UI.CreateButton(card, invLbl, 106, 20, "gold", function() DS.Command.InviteApplicant(app.id) end)
-                    invBtn:SetPoint("BOTTOMLEFT", 144, 7)
-                end
-                if app.unread and not app.archived then
-                    local rdBtn = DS.UI.CreateButton(card, DS.T("Leído", "Read"), 58, 20, "ghost", function()
-                        DS.Command.MarkAppRead(app.id)
+                    local onBtn = DS.UI.CreateButton(card, DS.T("¿Online?", "Online?"), 72, 20, "gold", function()
+                        DS.Command.CheckApplicantOnline(app.id, false)
                     end)
-                    rdBtn:SetPoint("BOTTOMLEFT", app.kind == "APPLY" and 256 or 92, 7)
+                    onBtn:SetPoint("BOTTOMLEFT", 144, 7)
+
+                    -- Status pill combining Online check + Discord delivery state
+                    local stParts = {}
+                    local onInfo = DS.Command.GetApplicantOnlineStatus and DS.Command.GetApplicantOnlineStatus(app.sender)
+                    if onInfo then
+                        if onInfo.state == "ONLINE" then
+                            stParts[#stParts + 1] = "|cFF4ADE80● ONLINE|r"
+                        elseif onInfo.state == "OFFLINE" then
+                            stParts[#stParts + 1] = "|cFF8A8680○ Offline|r"
+                        else
+                            stParts[#stParts + 1] = DS.T("|cFFF0C759Comprobando...|r", "|cFFF0C759Checking...|r")
+                        end
+                    end
+                    if app.discordDeliveredOnline then
+                        stParts[#stParts + 1] = DS.T("|cFF5865F2Discord OK|r", "|cFF5865F2Discord OK|r")
+                    elseif app.discordMailedAt then
+                        stParts[#stParts + 1] = DS.T("|cFF60A5FAEnviado buzón|r", "|cFF60A5FAMailed|r")
+                    elseif app.acceptedAt then
+                        stParts[#stParts + 1] = DS.T("|cFF5865F2Pend. buzón|r", "|cFF5865F2Mail queued|r")
+                    end
+                    if #stParts > 0 then
+                        local stLbl = DS.UI.CreateLabel(card, table.concat(stParts, " · "), 9, DS.COLORS.BONE, "LEFT")
+                        stLbl:SetPoint("BOTTOMLEFT", 222, 11)
+                        stLbl:SetWidth(164)
+                    elseif app.unread then
+                        local rdBtn = DS.UI.CreateButton(card, DS.T("Leído", "Read"), 58, 20, "ghost", function()
+                            DS.Command.MarkAppRead(app.id)
+                        end)
+                        rdBtn:SetPoint("BOTTOMLEFT", 222, 7)
+                    end
                 end
+
                 if app.kind == "APPLY" then
-                    local wsp = DS.UI.CreateButton(card, DS.T("Susurrar", "Whisper"), 74, 20, "ghost", function()
+                    local cpy = DS.UI.CreateButton(card, DS.T("Copiar", "Copy"), 74, 20, "ghost", function()
                         DS.Command.MarkAppRead(app.id)
-                        DS.OpenChatCommand("/w " .. DS.NormalizeName(app.sender or "") .. " ")
+                        if DS.Overlays and DS.Overlays.ShowCopyNameModal then
+                            DS.Overlays.ShowCopyNameModal(app.sender or "")
+                        end
                     end)
-                    wsp:SetPoint("BOTTOMRIGHT", -166, 7)
+                    cpy:SetPoint("BOTTOMRIGHT", -166, 7)
                 else
                     local blk = DS.UI.CreateButton(card, DS.T("Moroso", "Blacklist"), 74, 20, "crimson", function()
                         DS.Command.MarkAppRead(app.id)
@@ -1418,7 +1444,7 @@ local function RenderCommand(c, track)
                 arc:SetPoint("BOTTOMRIGHT", -86, 7)
                 local del = DS.UI.CreateButton(card, DS.T("Quitar", "Delete"), 68, 20, "ghost", function() DS.Command.DeleteApp(app.id) end)
                 del:SetPoint("BOTTOMRIGHT", -10, 7)
-                y = y - 78
+                y = y - 82
             end
         end
         AddPaginator(c, track, curP, totP, function(p) subState.cmdPage = p; DS.MainFrame.Refresh() end)
@@ -2336,6 +2362,7 @@ function DS.MainFrame.Refresh()
 
     if DS.IsMember() then
         local cmdSum = (DS.IsCommand() and DS.Command and DS.Command.GetInboxSummary and DS.Command.GetInboxSummary()) or nil
+        local bntSum = (not DS.IsProspect() and DS.Bounties and DS.Bounties.GetActiveGoldContractSummary and DS.Bounties.GetActiveGoldContractSummary()) or nil
         for i = 1, #MEMBER_TABS do
             local tab = MEMBER_TABS[i]
             if not tab.commandOnly or DS.IsCommand() then
@@ -2343,10 +2370,14 @@ function DS.MainFrame.Refresh()
                 local baseLbl = (tab.id == "OVERVIEW" and DS.IsReaperOrHigher()) and DS.T("Resumen", "Overview") or DS.L(tab.label)
                 if tab.id == "COMMAND" and cmdSum and (cmdSum.totalPending or 0) > 0 then
                     baseLbl = baseLbl .. " |cFFF0C759(" .. tostring(cmdSum.totalPending) .. ")|r"
+                elseif tab.id == "BOUNTIES" and not locked and bntSum and (bntSum.active or 0) > 0 then
+                    baseLbl = baseLbl .. " |cFFF0C759(" .. tostring(bntSum.active) .. ")|r"
                 end
                 local lbl = (locked and "[X] " or "") .. baseLbl
                 local style = (activeTab == tab.id) and "crimson" or "ghost"
                 if tab.id == "COMMAND" and activeTab ~= "COMMAND" and cmdSum and (cmdSum.totalUnread or 0) > 0 then
+                    style = "gold"
+                elseif tab.id == "BOUNTIES" and not locked and activeTab ~= "BOUNTIES" and bntSum and (bntSum.unseen or 0) > 0 then
                     style = "gold"
                 end
                 local btn = sTrack(DS.UI.CreateButton(f.sidebar, lbl, 180, 28, style, function()
@@ -2482,6 +2513,19 @@ function DS.MainFrame.OpenCommandInbox(subTab)
     DS.MainFrame.Open()
 end
 
+function DS.MainFrame.OpenBountiesTab(filterId)
+    if not DS.IsMember() or DS.IsProspect() then return end
+    activeTab = "BOUNTIES"
+    if filterId == "BOUNTY" or filterId == "VENDETTA" or filterId == "HISTORY" then
+        subState.bountyFilter = filterId
+    else
+        subState.bountyFilter = "BOUNTY"
+    end
+    subState.bountyPage = 1
+    subState.showGuide = false
+    DS.MainFrame.Open()
+end
+
 function DS.MainFrame.OpenPublicTab(tabId)
     if DS.IsMember() then
         DS.MainFrame.Open()
@@ -2505,6 +2549,7 @@ end
 DS.RegisterCallback("TOGGLE_MAIN_FRAME", function() DS.MainFrame.Toggle() end)
 DS.RegisterCallback("OPEN_MAIN_FRAME", function() DS.MainFrame.Open() end)
 DS.RegisterCallback("OPEN_COMMAND_INBOX", function(subTab) DS.MainFrame.OpenCommandInbox(subTab) end)
+DS.RegisterCallback("OPEN_BOUNTIES_TAB", function(filterId) DS.MainFrame.OpenBountiesTab(filterId) end)
 DS.RegisterCallback("OPEN_PUBLIC_TAB", function(tabId) DS.MainFrame.OpenPublicTab(tabId) end)
 
 local refreshEvents = {
