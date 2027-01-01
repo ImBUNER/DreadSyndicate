@@ -447,6 +447,29 @@ function DS.Command.ApproveHireToBoard(id)
     return false
 end
 
+function DS.Command.InviteApplicant(id)
+    if not DS.IsCommand() or not DS.db then return false end
+    for i = 1, #DS.db.applications do
+        local app = DS.db.applications[i]
+        if app.id == id and app.kind == "APPLY" and app.sender and app.sender ~= "" then
+            local target = DS.NormalizeName(app.sender)
+            if _G.C_GuildInfo and _G.C_GuildInfo.Invite then
+                pcall(_G.C_GuildInfo.Invite, target)
+            elseif _G.GuildInvite then
+                pcall(_G.GuildInvite, target)
+            end
+            app.invitedAt = DS.Now()
+            DS.Print(DS.T(
+                "Invitación de hermandad enviada a " .. target .. ".",
+                "Guild invitation sent to " .. target .. "."
+            ))
+            DS.FireCallback("COMMAND_UPDATED")
+            return true, target
+        end
+    end
+    return false
+end
+
 -- ============================================================================
 -- Private GM Vault (Discarded / Dread Lord ONLY — Zero /w Chat Noise)
 -- ============================================================================
@@ -1119,10 +1142,26 @@ if _G.hooksecurefunc then
     pcall(_G.hooksecurefunc, "SendMail", function(recipient, subject)
         if not DS.db or not DS.db.outbox or #DS.db.outbox == 0 then return end
         local subj = DS.SafeStr(subject, "")
-        if subj:sub(1, 9) == "[DS-HIRE]" or subj:sub(1, 10) == "[DS-APPLY]" then
+        local isHire = subj:sub(1, 9) == "[DS-HIRE]"
+        local isApply = subj:sub(1, 10) == "[DS-APPLY]"
+        if isHire or isApply then
+            local wantKind = isHire and "HIRE" or "APPLY"
             for i = #DS.db.outbox, 1, -1 do
-                if DS.db.outbox[i].mailFilled then
+                local it = DS.db.outbox[i]
+                if it.mailFilled and (it.kind == wantKind) then
+                    local sentId = it.id
                     table.remove(DS.db.outbox, i)
+                    if isHire and DS.db.clientContracts then
+                        for j = 1, #DS.db.clientContracts do
+                            local cc = DS.db.clientContracts[j]
+                            if cc.reqId == sentId and cc.status == "QUEUED" then
+                                cc.status = "MAILED"
+                                if recipient and recipient ~= "" then cc.officer = DS.NormalizeName(recipient) end
+                                DS.FireCallback("BOUNTIES_UPDATED")
+                                break
+                            end
+                        end
+                    end
                     DS.FireCallback("OUTBOX_UPDATED")
                     UpdateMailboxHelperBar()
                     DS.Print(DS.T(

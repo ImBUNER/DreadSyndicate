@@ -5,7 +5,7 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.30"
+DS.VERSION = "1.0.31"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
@@ -420,6 +420,8 @@ DS.DEFAULTS_GLOBAL = {
         },
         showHud = true,
         showKillBanners = true,
+        showNameplateBadges = true,
+        showInfamyPlates = true,
         playSounds = true,
         minimapAngle = 225,
         prospectsSeeProspects = false,
@@ -966,6 +968,13 @@ _G.SlashCmdList["DREADSYNDICATE"] = function(msg)
     elseif cmd == "hud" then
         DS.db.config.showHud = not DS.db.config.showHud
         DS.FireCallback("HUD_TOGGLE", DS.db.config.showHud)
+    elseif cmd == "plates" or cmd == "nameplates" then
+        DS.db.config.showNameplateBadges = not DS.db.config.showNameplateBadges
+        DS.db.config.showInfamyPlates = DS.db.config.showNameplateBadges
+        DS.FireCallback("NAMEPLATES_TOGGLE", DS.db.config.showNameplateBadges)
+        DS.Print(DS.db.config.showNameplateBadges
+            and DS.T("Insignias en barras de vida (Contratos / Infamia): ACTIVADAS.", "Nameplate badges (Bounties / Infamy): ENABLED.")
+            or  DS.T("Insignias en barras de vida (Contratos / Infamia): DESACTIVADAS.", "Nameplate badges (Bounties / Infamy): DISABLED."))
     elseif cmd == "lang" or cmd == "es" or cmd == "en" then
         local nextLang = (cmd == "es" and "ES") or (cmd == "en" and "EN") or (DS.GetLang() == "ES" and "EN" or "ES")
         DS.SetLang(nextLang)

@@ -115,6 +115,58 @@ function DS.Map.GetVisibleDeployment()
 end
 
 -- ============================================================================
+-- 1-Click Guild Layer Hop / Group Join (Radar & SOS Alerts — 100% ToS-Safe)
+-- ============================================================================
+
+local lastJoinReqAt = {}
+
+function DS.Map.RequestJoinMember(targetName, reason)
+    if not DS.IsMember() or not DS.db then return false, "NOT_MEMBER" end
+    targetName = DS.NormalizeName(targetName)
+    if targetName == "" or DS.IsSamePlayer(targetName, DS.player.name) then
+        return false, "INVALID_TARGET"
+    end
+    local now = DS.Now()
+    local key = targetName:lower()
+    if lastJoinReqAt[key] and (now - lastJoinReqAt[key]) < 10 then
+        return false, "COOLDOWN"
+    end
+    lastJoinReqAt[key] = now
+
+    local tag = (reason == "SOS") and "SOS" or "RADAR"
+    DS.Comm.SendWhisper(targetName, "LAY_JOIN", { DS.player.name, tag }, 1)
+    DS.Print(DS.T(
+        "Solicitud de grupo/capa enviada a " .. targetName .. " (" .. tag .. ").",
+        "Group/layer join request sent to " .. targetName .. " (" .. tag .. ")."
+    ))
+    return true
+end
+
+DS.Comm.Register("LAY_JOIN", function(fields, sender)
+    if not DS.IsMember() or not DS.db then return end
+    local reqName = DS.NormalizeName(fields[1] or sender)
+    if reqName == "" or DS.IsSamePlayer(reqName, DS.player.name) then return end
+    local isKnownMember = false
+    if DS.db.members then
+        for mName in pairs(DS.db.members) do
+            if DS.IsSamePlayer(mName, reqName) then isKnownMember = true; break end
+        end
+    end
+    if not isKnownMember and DS.Map.liveCoords then
+        for cName in pairs(DS.Map.liveCoords) do
+            if DS.IsSamePlayer(cName, reqName) then isKnownMember = true; break end
+        end
+    end
+    if not isKnownMember then return end
+
+    local plan = (fields[2] == "SOS") and "SOS" or "RADAR"
+    DS.FireCallback("LAYER_INVITE_PROMPT", {
+        hunter = reqName,
+        plan = plan,
+    })
+end)
+
+-- ============================================================================
 -- Click-to-Map 60s Combat Pin (Anti-Taint Safe)
 -- ============================================================================
 

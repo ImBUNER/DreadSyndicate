@@ -115,9 +115,18 @@ end
 
 function DS.UI.CreateInput(parent, w, h, placeholder)
     local eb = _G.CreateFrame("EditBox", nil, parent, "BackdropTemplate")
-    eb:SetSize(w or 160, h or 24)
+    local height = h or 24
+    local isMulti = (height >= 42)
+    eb:SetSize(w or 160, height)
     eb:SetAutoFocus(false)
-    eb:SetTextInsets(6, 6, 2, 2)
+    if isMulti and eb.SetMultiLine then
+        pcall(eb.SetMultiLine, eb, true)
+    end
+    if isMulti then
+        eb:SetTextInsets(8, 8, 6, 6)
+    else
+        eb:SetTextInsets(6, 6, 2, 2)
+    end
     if eb.SetFont and _G.STANDARD_TEXT_FONT then
         pcall(eb.SetFont, eb, _G.STANDARD_TEXT_FONT, 11, "")
     end
@@ -131,7 +140,12 @@ function DS.UI.CreateInput(parent, w, h, placeholder)
 
     if placeholder then
         eb.placeholder = DS.UI.CreateLabel(eb, placeholder, 10, DS.COLORS.STEEL_DIM, "LEFT")
-        eb.placeholder:SetPoint("LEFT", 7, 0)
+        if isMulti then
+            eb.placeholder:SetPoint("TOPLEFT", 8, -7)
+            eb.placeholder:SetWidth((w or 160) - 16)
+        else
+            eb.placeholder:SetPoint("LEFT", 7, 0)
+        end
     end
     eb:SetScript("OnTextChanged", function(self, isUserInput)
         local txt = self:GetText() or ""

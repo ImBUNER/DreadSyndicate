@@ -312,17 +312,17 @@ DS.RANK_RECOGNITION = {
     },
 }
 
--- 9 Hall of Infamy Honorific Titles (100% bilingual ES / EN)
+-- 9 Hall of Infamy Honorific Titles (100% bilingual ES / EN + bespoke prestige crests)
 DS.INFAMY_TITLES = {
-    { id = "CHAMPION",    cat = "GLOBAL", es = "El Campeón del Pavor",  en = "The Champion of Dread", metric = "pts",          minVal = 1,  descES = "#1 Global en Crédito del Sindicato", descEN = "#1 Overall Syndicate Credit" },
-    { id = "CRIMSON",     cat = "WORLD",  es = "La Hoja Carmesí",       en = "The Crimson Blade",     metric = "soloKills",    minVal = 1,  descES = "Top Solo Kills en Mundo Abierto",    descEN = "Top Open-World Solo Kills" },
-    { id = "EXECUTIONER", cat = "WORLD",  es = "El Verdugo",            en = "The Executioner",       metric = "bounties",     minVal = 1,  descES = "Top Contratos ejecutados",           descEN = "Top Completed Bounties" },
-    { id = "GILDED",      cat = "WORLD",  es = "La Mano Dorada",        en = "The Gilded Hand",       metric = "goldRaised",   minVal = 1,  descES = "Top Oro recaudado al Sindicato",     descEN = "Top Gold Raised for Syndicate" },
-    { id = "NEMESIS",     cat = "WORLD",  es = "El Némesis",            en = "The Nemesis",           metric = "vendettas",    minVal = 1,  descES = "Top Venganzas (Vendettas)",          descEN = "Top Vendettas Executed" },
-    { id = "PHANTOM",     cat = "WORLD",  es = "El Fantasma",           en = "The Phantom",           metric = "currentStreak",minVal = 10, descES = "Mayor racha viva sin morir (mín. 10 + Sangre Fresca)", descEN = "Longest living streak (min 10 + Fresh Blood)" },
-    { id = "WARBRINGER",  cat = "BG",     es = "El Azote de la Guerra", en = "The Warbringer",        metric = "bgWins",       minVal = 1,  descES = "Top Battlegrounds ganadas",          descEN = "Top Battleground Wins" },
-    { id = "BLOODWEAVER", cat = "BG",     es = "El Tejesangre",         en = "The Bloodweaver",       metric = "bgTopHeal",    minVal = 1,  descES = "Top Healer en BGs (#1 equipo / Top 2 sala)", descEN = "Top BG Healer (#1 team / Top 2 match)" },
-    { id = "SOULFORGER",  cat = "BG",     es = "El Forjador de Almas",  en = "The Soulforger",        metric = "vouchesGiven", minVal = 1,  descES = "Top Mentor de Prospects (avales)",   descEN = "Top Prospect Mentor (vouches)" },
+    { id = "CHAMPION",    cat = "GLOBAL", es = "El Campeón del Pavor",  en = "The Champion of Dread", metric = "pts",          minVal = 1,  icon = "Interface\\Icons\\INV_Crown_01",            hex = "FFFFD740", color = { 1.00, 0.84, 0.25 }, descES = "#1 Global en Crédito del Sindicato", descEN = "#1 Overall Syndicate Credit" },
+    { id = "CRIMSON",     cat = "WORLD",  es = "La Hoja Carmesí",       en = "The Crimson Blade",     metric = "soloKills",    minVal = 1,  icon = "Interface\\Icons\\INV_Sword_04",            hex = "FFE03540", color = { 0.88, 0.21, 0.25 }, descES = "Top Solo Kills en Mundo Abierto",    descEN = "Top Open-World Solo Kills" },
+    { id = "EXECUTIONER", cat = "WORLD",  es = "El Verdugo",            en = "The Executioner",       metric = "bounties",     minVal = 1,  icon = "Interface\\Icons\\INV_Axe_09",              hex = "FFE5A93C", color = { 0.90, 0.66, 0.24 }, descES = "Top Contratos ejecutados",           descEN = "Top Completed Bounties" },
+    { id = "GILDED",      cat = "WORLD",  es = "La Mano Dorada",        en = "The Gilded Hand",       metric = "goldRaised",   minVal = 1,  icon = "Interface\\Icons\\INV_Misc_Coin_02",        hex = "FFF5CC5C", color = { 0.96, 0.80, 0.36 }, descES = "Top Oro recaudado al Sindicato",     descEN = "Top Gold Raised for Syndicate" },
+    { id = "NEMESIS",     cat = "WORLD",  es = "El Némesis",            en = "The Nemesis",           metric = "vendettas",    minVal = 1,  icon = "Interface\\Icons\\Spell_Shadow_DeathScream", hex = "FFD93848", color = { 0.85, 0.22, 0.28 }, descES = "Top Venganzas (Vendettas)",          descEN = "Top Vendettas Executed" },
+    { id = "PHANTOM",     cat = "WORLD",  es = "El Fantasma",           en = "The Phantom",           metric = "currentStreak",minVal = 10, icon = "Interface\\Icons\\Ability_Stealth",         hex = "FFB898E8", color = { 0.72, 0.60, 0.91 }, descES = "Mayor racha viva sin morir (mín. 10 + Sangre Fresca)", descEN = "Longest living streak (min 10 + Fresh Blood)" },
+    { id = "WARBRINGER",  cat = "BG",     es = "El Azote de la Guerra", en = "The Warbringer",        metric = "bgWins",       minVal = 1,  icon = "Interface\\Icons\\INV_BannerPVP_01",        hex = "FFE85A34", color = { 0.91, 0.35, 0.20 }, descES = "Top Battlegrounds ganadas",          descEN = "Top Battleground Wins" },
+    { id = "BLOODWEAVER", cat = "BG",     es = "El Tejesangre",         en = "The Bloodweaver",       metric = "bgTopHeal",    minVal = 1,  icon = "Interface\\Icons\\Spell_Holy_FlashHeal",    hex = "FF6EE098", color = { 0.43, 0.88, 0.60 }, descES = "Top Healer en BGs (#1 equipo / Top 2 sala)", descEN = "Top BG Healer (#1 team / Top 2 match)" },
+    { id = "SOULFORGER",  cat = "BG",     es = "El Forjador de Almas",  en = "The Soulforger",        metric = "vouchesGiven", minVal = 1,  icon = "Interface\\Icons\\INV_Shield_06",           hex = "FF78B4E8", color = { 0.47, 0.71, 0.91 }, descES = "Top Mentor de Prospects (avales)",   descEN = "Top Prospect Mentor (vouches)" },
 }
 
 -- Tab First-Visit Guides (shown once when a newly promoted Slayer opens each unlocked tab)

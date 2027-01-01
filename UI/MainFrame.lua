@@ -1065,16 +1065,23 @@ local function RenderMap(c, track)
         local card = track(DS.UI.CreateCard(c, 310, 70, m.inCombat and DS.COLORS.CRIMSON_BRIGHT or DS.COLORS.BORDER))
         card:SetPoint("TOPLEFT", col * 322, y - row * 76)
 
+        local isSelf = DS.IsSamePlayer(m.name, DS.player.name)
         local rIcon = DS.GetRankIconMarkup(m.rankLvl, 14)
         local nLbl = DS.UI.CreateLabel(card, string.format("%s  |c%s%s|r", rIcon, clsHex, m.name), 11, DS.COLORS.BONE, "LEFT")
-        nLbl:SetWidth(214)
+        nLbl:SetWidth((canFocusMap and not isSelf) and 178 or 214)
         nLbl:SetPoint("TOPLEFT", 10, -9)
 
         if canFocusMap then
-            local mBtn = DS.UI.CreateButton(card, "Map (M)", 58, 20, "ghost", function()
+            local mBtn = DS.UI.CreateButton(card, "Map", 44, 20, "ghost", function()
                 DS.Map.FocusLocation(m.mapID, m.x, m.y, m.name, false)
             end)
             mBtn:SetPoint("TOPRIGHT", -8, -8)
+            if not isSelf then
+                local jBtn = DS.UI.CreateButton(card, DS.T("Unirme", "Join"), 52, 20, "crimson", function()
+                    DS.Map.RequestJoinMember(m.name, "RADAR")
+                end)
+                jBtn:SetPoint("RIGHT", mBtn, "LEFT", -4, 0)
+            end
         else
             local tag = DS.Data.GetInstanceTag(m.instanceType)
             if tag == "" then tag = DS.T("Instancia", "Instance") end
@@ -1282,9 +1289,22 @@ local function RenderCommand(c, track)
             if app.kind == "HIRE" and not app.archived then
                 local pub = DS.UI.CreateButton(card, DS.T("Publicar", "Publish"), 76, 20, "gold", function() DS.Command.ApproveHireToBoard(app.id) end)
                 pub:SetPoint("BOTTOMLEFT", 10, 8)
+            elseif app.kind == "APPLY" and not app.archived then
+                local invLbl = app.invitedAt and DS.T("Re-invitar", "Re-invite") or DS.T("Invitar al Clan", "Invite to Guild")
+                local invBtn = DS.UI.CreateButton(card, invLbl, 108, 20, "gold", function() DS.Command.InviteApplicant(app.id) end)
+                invBtn:SetPoint("BOTTOMLEFT", 10, 8)
             end
-            local blk = DS.UI.CreateButton(card, DS.T("Moroso", "Blacklist"), 74, 20, "crimson", function() DS.Bounties.SetClientStatus(app.sender, "DEFAULTER", "Unpaid") end)
-            blk:SetPoint("BOTTOMRIGHT", -166, 8)
+            if app.kind == "APPLY" then
+                local wsp = DS.UI.CreateButton(card, DS.T("Susurrar", "Whisper"), 74, 20, "ghost", function()
+                    if _G.ChatFrame_OpenChat then
+                        pcall(_G.ChatFrame_OpenChat, "/w " .. (app.sender or "") .. " ")
+                    end
+                end)
+                wsp:SetPoint("BOTTOMRIGHT", -166, 8)
+            else
+                local blk = DS.UI.CreateButton(card, DS.T("Moroso", "Blacklist"), 74, 20, "crimson", function() DS.Bounties.SetClientStatus(app.sender, "DEFAULTER", "Unpaid") end)
+                blk:SetPoint("BOTTOMRIGHT", -166, 8)
+            end
             local arc = DS.UI.CreateButton(card, app.archived and DS.T("Restaurar", "Restore") or DS.T("Archivar", "Archive"), 74, 20, "ghost", function() DS.Command.ToggleArchiveApp(app.id) end)
             arc:SetPoint("BOTTOMRIGHT", -86, 8)
             local del = DS.UI.CreateButton(card, DS.T("Quitar", "Delete"), 68, 20, "ghost", function() DS.Command.DeleteApp(app.id) end)
@@ -1552,19 +1572,28 @@ local function RenderPublicPortal(c, track)
         y = y - 52
     end
 
+    local function FindOutboxIdByKind(kind)
+        for i = 1, #outbox do
+            if outbox[i] and outbox[i].kind == kind then return outbox[i].id end
+        end
+        return nil
+    end
+
     local function ShowOutboxMailAction(statusLbl, reqId, destName)
-        local okM, errM, targetDest = DS.Command.FillMailboxFromOutbox(reqId)
+        local okM, arg2, arg3 = DS.Command.FillMailboxFromOutbox(reqId)
         if okM then
+            local finalDest = (arg2 and arg2 ~= "") and arg2 or destName
             statusLbl:SetTextColor(unpack(DS.COLORS.GREEN))
             statusLbl:SetText(DS.T(
-                "¡Correo rellenado para " .. tostring(targetDest or destName) .. "! Pulsa 'Enviar' en el buzón (entrega offline 100% garantizada).",
-                "Mail pre-filled for " .. tostring(targetDest or destName) .. "! Click 'Send' in the mailbox (100% guaranteed offline delivery)."
+                "¡Correo rellenado para " .. tostring(finalDest) .. "! Pulsa 'Enviar' en el buzón (entrega offline 100% garantizada).",
+                "Mail pre-filled for " .. tostring(finalDest) .. "! Click 'Send' in the mailbox (100% guaranteed offline delivery)."
             ))
-        elseif errM == "NO_MAILBOX" then
+        elseif arg2 == "NO_MAILBOX" then
+            local finalDest = (arg3 and arg3 ~= "") and arg3 or destName
             statusLbl:SetTextColor(unpack(DS.COLORS.GOLD_BRIGHT))
             statusLbl:SetText(DS.T(
-                "Guardado en tu cola. Abre cualquier buzón de WoW y verás el botón de 1 clic para enviarlo a " .. tostring(targetDest or destName) .. ".",
-                "Saved in your queue. Open any WoW mailbox and you'll see a 1-click button to mail it to " .. tostring(targetDest or destName) .. "."
+                "Guardado en tu cola. Abre cualquier buzón de WoW y verás el botón de 1 clic para enviarlo a " .. tostring(finalDest) .. ".",
+                "Saved in your queue. Open any WoW mailbox and you'll see a 1-click button to mail it to " .. tostring(finalDest) .. "."
             ))
         else
             statusLbl:SetTextColor(unpack(DS.COLORS.STEEL_DIM))
@@ -1581,7 +1610,10 @@ local function RenderPublicPortal(c, track)
         hero:SetPoint("TOPLEFT", 0, y)
         local emb = DS.UI.CreateEmblem(hero, 48, false)
         emb:SetPoint("LEFT", 12, -1)
-        local hTitle = DS.UI.CreateLabel(hero, "|cFFF0C759CONTRATAR AL SINDICATO|r  |cFF8E8A84·  CAZARRECOMPENSAS WORLD PVP|r", 13, DS.COLORS.GOLD_BRIGHT, "LEFT")
+        local hTitle = DS.UI.CreateLabel(hero, DS.T(
+            "|cFFF0C759CONTRATAR AL SINDICATO|r  |cFF8E8A84·  CAZARRECOMPENSAS WORLD PVP|r",
+            "|cFFF0C759HIRE THE SYNDICATE|r  |cFF8E8A84·  WORLD PVP BOUNTY HUNTERS|r"
+        ), 13, DS.COLORS.GOLD_BRIGHT, "LEFT")
         hTitle:SetPoint("TOPLEFT", emb, "TOPRIGHT", 12, -4)
         local hSub = DS.UI.CreateLabel(hero, DS.L("HIRE_PAY_NOTE", DS.db.config.treasurer or "Indulgencio Diezmos"), 10, DS.COLORS.BONE, "LEFT")
         hSub:SetWidth(W - 86)
@@ -1630,7 +1662,7 @@ local function RenderPublicPortal(c, track)
 
         local l1 = track(DS.UI.CreateLabel(c, DS.L("HIRE_TARGET"), 10, DS.COLORS.BONE, "LEFT"))
         l1:SetPoint("TOPLEFT", 0, y)
-        local tIn = track(DS.UI.CreateInput(c, 272, 24, "Nombre Apellido (Alianza)"))
+        local tIn = track(DS.UI.CreateInput(c, 272, 24, DS.T("Nombre Apellido (Alianza)", "First Last (Alliance)")))
         tIn:SetPoint("TOPLEFT", 0, y - 16)
 
         local l2 = track(DS.UI.CreateLabel(c, DS.L("HIRE_GOLD"), 10, DS.COLORS.GOLD, "LEFT"))
@@ -1640,7 +1672,7 @@ local function RenderPublicPortal(c, track)
 
         local l3 = track(DS.UI.CreateLabel(c, DS.L("HIRE_ZONE"), 10, DS.COLORS.BONE, "LEFT"))
         l3:SetPoint("TOPLEFT", 404, y)
-        local zIn = track(DS.UI.CreateInput(c, 212, 24, "Estepas Ardientes"))
+        local zIn = track(DS.UI.CreateInput(c, 212, 24, DS.T("Estepas Ardientes", "Burning Steppes")))
         zIn:SetPoint("TOPLEFT", 404, y - 16)
         y = y - 50
 
@@ -1655,7 +1687,8 @@ local function RenderPublicPortal(c, track)
         nIn:SetPoint("TOPLEFT", 276, y - 16)
         y = y - 54
 
-        local lastReqId = (#outbox > 0 and outbox[1].id) or nil
+        local lastReqId = FindOutboxIdByKind("HIRE")
+        local lastHireSig = nil
         local statusLbl = track(DS.UI.CreateLabel(c, "", 10, DS.COLORS.GOLD, "LEFT"))
         statusLbl:SetWidth(W)
         statusLbl:SetPoint("TOPLEFT", 0, y - 42)
@@ -1670,16 +1703,22 @@ local function RenderPublicPortal(c, track)
 
         local mailBtn = track(DS.UI.CreateButton(c, DS.T("Enviar por Buzón (Offline)", "Send via Mail (Offline)"), 210, 32, "gold", function()
             local officerName = DS.Trim(oIn:GetText() or "")
-            if not lastReqId and DS.Trim(tIn:GetText() or "") ~= "" then
-                local okQ, _, newId = DS.Command.SubmitPublicHire("KILL", tIn:GetText(), zIn:GetText(), gIn:GetText(), nIn:GetText(), officerName)
-                if okQ then lastReqId = newId end
+            local tgt = DS.Trim(tIn:GetText() or "")
+            local curSig = tgt .. "|" .. (gIn:GetText() or "") .. "|" .. (zIn:GetText() or "") .. "|" .. (nIn:GetText() or "") .. "|" .. officerName
+            if tgt ~= "" and (not lastReqId or lastHireSig ~= curSig) then
+                local okQ, _, newId = DS.Command.SubmitPublicHire("KILL", tgt, zIn:GetText(), gIn:GetText(), nIn:GetText(), officerName)
+                if okQ then
+                    lastReqId = newId
+                    lastHireSig = curSig
+                end
             end
             ShowOutboxMailAction(statusLbl, lastReqId, officerName ~= "" and officerName or defaultOfficer)
         end))
 
         local subBtn = track(DS.UI.CreateButton(c, DS.L("HIRE_SUBMIT"), 240, 32, "crimson", function()
             local officerName = DS.Trim(oIn:GetText() or "")
-            local ok, info, reqId = DS.Command.SubmitPublicHire("KILL", tIn:GetText(), zIn:GetText(), gIn:GetText(), nIn:GetText(), officerName)
+            local tgt = DS.Trim(tIn:GetText() or "")
+            local ok, info, reqId = DS.Command.SubmitPublicHire("KILL", tgt, zIn:GetText(), gIn:GetText(), nIn:GetText(), officerName)
             if not ok then
                 local errMsg = (info == "EMPTY_TARGET") and DS.T("Escribe el nombre del objetivo primero.", "Enter the target name first.")
                     or DS.T("Tu personaje figura en la Lista Negra del Sindicato.", "Your character is on the Syndicate Blacklist.")
@@ -1688,6 +1727,7 @@ local function RenderPublicPortal(c, track)
                 return
             end
             lastReqId = reqId
+            lastHireSig = tgt .. "|" .. (gIn:GetText() or "") .. "|" .. (zIn:GetText() or "") .. "|" .. (nIn:GetText() or "") .. "|" .. officerName
             if DS.IsMember() then
                 statusLbl:SetTextColor(unpack(DS.COLORS.GREEN))
                 statusLbl:SetText(DS.L("PORTAL_ACK_OK", info))
@@ -1778,12 +1818,13 @@ local function RenderPublicPortal(c, track)
             e2:SetPoint("TOP", 0, -48)
         else
             local STATUS_META = {
-                QUEUED    = { hex = "FFC49B3E", es = "EN COLA",    en = "QUEUED"    },
-                RECEIVED  = { hex = "FF60A5FA", es = "RECIBIDO",   en = "RECEIVED"  },
-                HUNTING   = { hex = "FFE03540", es = "EN CAZA",    en = "HUNTING"   },
-                EXECUTED  = { hex = "FF4ADE80", es = "EJECUTADO",  en = "EXECUTED"  },
-                EXPIRED   = { hex = "FF8E8A84", es = "EXPIRADO",   en = "EXPIRED"   },
-                CANCELLED = { hex = "FF9E8A84", es = "CANCELADO",  en = "CANCELLED" },
+                QUEUED    = { hex = "FFC49B3E", es = "EN COLA",          en = "QUEUED"    },
+                MAILED    = { hex = "FF60A5FA", es = "ENVIADO · CORREO", en = "MAILED"    },
+                RECEIVED  = { hex = "FF60A5FA", es = "RECIBIDO",         en = "RECEIVED"  },
+                HUNTING   = { hex = "FFE03540", es = "EN CAZA",          en = "HUNTING"   },
+                EXECUTED  = { hex = "FF4ADE80", es = "EJECUTADO",        en = "EXECUTED"  },
+                EXPIRED   = { hex = "FF8E8A84", es = "EXPIRADO",         en = "EXPIRED"   },
+                CANCELLED = { hex = "FF9E8A84", es = "CANCELADO",        en = "CANCELLED" },
             }
             for idx = 1, #pageItems do
                 local item = pageItems[idx]
@@ -1865,7 +1906,10 @@ local function RenderPublicPortal(c, track)
         local emb = DS.UI.CreateEmblem(hero, 52, false)
         emb:SetPoint("LEFT", 12, -1)
 
-        local hTitle = DS.UI.CreateLabel(hero, "|cFFE03540<DREAD SYNDICATE>|r  |cFFF0C759·  HERMANDAD WORLD PVP (HORDA)|r", 13, DS.COLORS.BONE, "LEFT")
+        local hTitle = DS.UI.CreateLabel(hero, DS.T(
+            "|cFFE03540<DREAD SYNDICATE>|r  |cFFF0C759·  HERMANDAD WORLD PVP (HORDA)|r",
+            "|cFFE03540<DREAD SYNDICATE>|r  |cFFF0C759·  HORDE WORLD PVP GUILD|r"
+        ), 13, DS.COLORS.BONE, "LEFT")
         hTitle:SetPoint("TOPLEFT", emb, "TOPRIGHT", 12, -4)
 
         local qTxt = DS.UI.CreateLabel(hero, DS.L("PUBLIC_OATH_QUOTE"), 11, DS.COLORS.GOLD_BRIGHT, "LEFT")
@@ -1960,7 +2004,8 @@ local function RenderPublicPortal(c, track)
         nIn:SetPoint("TOPLEFT", 0, y - 16)
         y = y - 84
 
-        local lastReqIdA = (#outbox > 0 and outbox[1].id) or nil
+        local lastReqIdA = FindOutboxIdByKind("APPLY")
+        local lastApplySig = nil
         local statusLblA = track(DS.UI.CreateLabel(c, "", 10, DS.COLORS.GOLD, "LEFT"))
         statusLblA:SetWidth(W)
         statusLblA:SetPoint("TOPLEFT", 0, y - 42)
@@ -1975,22 +2020,29 @@ local function RenderPublicPortal(c, track)
 
         local mailBtnA = track(DS.UI.CreateButton(c, DS.T("Enviar por Buzón (Offline)", "Send via Mail (Offline)"), 210, 32, "gold", function()
             local officerName = DS.Trim(oInA:GetText() or "")
-            if not lastReqIdA then
-                local okQ, _, newId = DS.Command.SubmitPublicApplication(selBr, nIn:GetText(), officerName)
-                if okQ then lastReqIdA = newId end
+            local noteTxt = DS.Trim(nIn:GetText() or "")
+            local curSig = selBr .. "|" .. noteTxt .. "|" .. officerName
+            if not lastReqIdA or (noteTxt ~= "" and lastApplySig ~= curSig) then
+                local okQ, _, newId = DS.Command.SubmitPublicApplication(selBr, noteTxt, officerName)
+                if okQ then
+                    lastReqIdA = newId
+                    lastApplySig = curSig
+                end
             end
             ShowOutboxMailAction(statusLblA, lastReqIdA, officerName ~= "" and officerName or defaultOfficer)
         end))
 
         local sendA = track(DS.UI.CreateButton(c, DS.L("APPLY_SUBMIT"), 240, 32, "crimson", function()
             local officerName = DS.Trim(oInA:GetText() or "")
-            local ok, info, reqId = DS.Command.SubmitPublicApplication(selBr, nIn:GetText(), officerName)
+            local noteTxt = DS.Trim(nIn:GetText() or "")
+            local ok, info, reqId = DS.Command.SubmitPublicApplication(selBr, noteTxt, officerName)
             if not ok then
                 statusLblA:SetTextColor(unpack(DS.COLORS.CRIMSON_BRIGHT))
                 statusLblA:SetText(DS.T("Tu personaje figura en la Lista Negra del Sindicato.", "Your character is on the Syndicate Blacklist."))
                 return
             end
             lastReqIdA = reqId
+            lastApplySig = selBr .. "|" .. noteTxt .. "|" .. officerName
             if DS.IsMember() then
                 statusLblA:SetTextColor(unpack(DS.COLORS.GREEN))
                 statusLblA:SetText(DS.L("PORTAL_ACK_OK", info))

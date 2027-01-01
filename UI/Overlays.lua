@@ -477,21 +477,27 @@ local function BuildBroadcastBanner()
     f.close = DS.UI.CreateButton(f, "X", 20, 20, "ghost", function() f:Hide() end)
     f.close:SetPoint("TOPRIGHT", -6, -6)
 
-    f.actionBtn = DS.UI.CreateButton(f, "", 96, 20, "crimson", nil)
+    f.actionBtn = DS.UI.CreateButton(f, "", 86, 20, "crimson", nil)
     f.actionBtn:SetPoint("BOTTOMRIGHT", -8, 6)
     f.actionBtn:Hide()
+
+    f.actionBtn2 = DS.UI.CreateButton(f, "", 76, 20, "gold", nil)
+    f.actionBtn2:SetPoint("RIGHT", f.actionBtn, "LEFT", -4, 0)
+    f.actionBtn2:Hide()
 
     broadcastBannerFrame = f
     return f
 end
 
-function DS.Overlays.ShowBanner(catText, titleText, bodyText, borderColor, actionLabel, onAction)
+function DS.Overlays.ShowBanner(catText, titleText, bodyText, borderColor, actionLabel, onAction, action2Label, onAction2)
     local f = BuildBroadcastBanner()
     PositionBroadcastBanner(f)
     DS.UI.ApplyBackdrop(f, DS.COLORS.OBSIDIAN, borderColor or DS.COLORS.GOLD, 1)
     f.cat:SetText(catText or "")
     f.title:SetText(titleText or "")
     f.body:SetText(bodyText or "")
+    local hasSecond = (action2Label and onAction2) and true or false
+    f.body:SetWidth(hasSecond and 150 or 210)
     if actionLabel and onAction then
         f.actionBtn:SetLabel(actionLabel)
         f.actionBtn:SetScript("OnClick", function()
@@ -501,6 +507,16 @@ function DS.Overlays.ShowBanner(catText, titleText, bodyText, borderColor, actio
         f.actionBtn:Show()
     else
         f.actionBtn:Hide()
+    end
+    if hasSecond then
+        f.actionBtn2:SetLabel(action2Label)
+        f.actionBtn2:SetScript("OnClick", function()
+            onAction2()
+            f:Hide()
+        end)
+        f.actionBtn2:Show()
+    else
+        f.actionBtn2:Hide()
     end
     f:Show()
     f._tok = (f._tok or 0) + 1
@@ -667,11 +683,17 @@ function DS.Overlays.ShowLayerInvitePrompt(info)
     local track = function(w) return DS.UI.TrackChild(f.content, w) end
     local c = f.content
 
-    local title = track(DS.UI.CreateLabel(c,
-        info.plan == "A"
-            and DS.T("PLAN A · SALTO DE CAPA DEL CONTRATO", "PLAN A · CONTRACT LAYER HOP")
-            or  DS.T("PLAN B · RED DE CAPAS DEL SINDICATO", "PLAN B · SYNDICATE LAYER NET"),
-        12, DS.COLORS.GOLD_BRIGHT, "CENTER"))
+    local titleStr
+    if info.plan == "A" then
+        titleStr = DS.T("PLAN A · SALTO DE CAPA DEL CONTRATO", "PLAN A · CONTRACT LAYER HOP")
+    elseif info.plan == "SOS" then
+        titleStr = DS.T("SOS · REFUERZO PIDE SALTO DE CAPA", "SOS · REINFORCEMENT LAYER HOP")
+    elseif info.plan == "RADAR" then
+        titleStr = DS.T("RADAR · PETICIÓN DE GRUPO / CAPA", "RADAR · GROUP / LAYER JOIN")
+    else
+        titleStr = DS.T("PLAN B · RED DE CAPAS DEL SINDICATO", "PLAN B · SYNDICATE LAYER NET")
+    end
+    local title = track(DS.UI.CreateLabel(c, titleStr, 12, DS.COLORS.GOLD_BRIGHT, "CENTER"))
     title:SetPoint("TOP", 0, -2)
 
     local msg = track(DS.UI.CreateLabel(c,
@@ -994,13 +1016,16 @@ DS.RegisterCallback("SOS_ALERT", function(sos)
     local zName = DS.Data.GetZoneName(sos.mapID, sos.zoneText)
     local hasCoords = ((sos.x or 0) > 0) or ((sos.y or 0) > 0)
     local locLine = hasCoords and (zName .. string.format(" (%.1f, %.1f)", sos.x or 0, sos.y or 0)) or zName
+    local isSelf = DS.IsSamePlayer(sos.player, DS.player.name)
     DS.Overlays.ShowBanner(
         "SOS · " .. sos.player,
         locLine,
         DS.T("Refuerzos solicitados en mundo abierto", "Open-world reinforcements requested"),
         DS.COLORS.CRIMSON_BRIGHT,
         DS.T("Ver Mapa", "Open Map"),
-        function() DS.Map.FocusLocation(sos.mapID, sos.x, sos.y, "SOS: " .. sos.player, false) end
+        function() DS.Map.FocusLocation(sos.mapID, sos.x, sos.y, "SOS: " .. sos.player, false) end,
+        not isSelf and DS.T("Unirme", "Join") or nil,
+        not isSelf and function() DS.Map.RequestJoinMember(sos.player, "SOS") end or nil
     )
 end)
 
@@ -1014,7 +1039,7 @@ DS.RegisterCallback("RESET_OVERLAY_POS", function()
 end)
 
 -- ============================================================================
--- 9. Spy-Style Target Sighting Alert + Native GameTooltip Marked Badge (Slayer+ Only)
+-- 9. Spy-Style Target Sighting Alert + Native GameTooltip Marked & Infamy Badges
 -- ============================================================================
 
 DS.RegisterCallback("TARGET_SPOTTED_ALERT", function(info)
@@ -1049,24 +1074,39 @@ DS.RegisterCallback("TARGET_SPOTTED_ALERT", function(info)
 end)
 
 local function AppendMarkedTooltipLine(tooltip)
-    if not tooltip or not DS.IsSlayerOrHigher() or not DS.Bounties or not DS.Bounties.FindActiveTarget then return end
+    if not tooltip or not DS.IsMember() then return end
     if not tooltip.GetUnit then return end
     local okU, _, unit = pcall(tooltip.GetUnit, tooltip)
     if not okU or not unit or DS.IsSecret(unit) then return end
     if not (_G.UnitExists and DS.SafeBool(_G.UnitExists(unit), false)) then return end
     if not (_G.UnitIsPlayer and DS.SafeBool(_G.UnitIsPlayer(unit), false)) then return end
-    if not (_G.UnitIsEnemy and DS.SafeBool(_G.UnitIsEnemy("player", unit), false)) then return end
 
     local name = DS.GetUnitFullName(unit)
     if name == "" then return end
-    local b = DS.Bounties.FindActiveTarget(name)
-    if not b then return end
 
-    local badge = (b.kind == "BOUNTY")
-        and DS.T("CONTRATO ACTIVO (" .. tostring(b.gold or 0) .. "g)", "ACTIVE BOUNTY (" .. tostring(b.gold or 0) .. "g)")
-        or  DS.T("VENDETTA 48H (+25 pts)", "VENDETTA 48H (+25 pts)")
-    if tooltip.AddLine then
-        pcall(tooltip.AddLine, tooltip, "|cFFF0C759[Dread Syndicate]|r |cFFE03540" .. badge .. "|r")
+    local isEnemy = _G.UnitIsEnemy and DS.SafeBool(_G.UnitIsEnemy("player", unit), false) or false
+    if isEnemy then
+        if not DS.IsSlayerOrHigher() or not DS.Bounties or not DS.Bounties.FindActiveTarget then return end
+        local b = DS.Bounties.FindActiveTarget(name)
+        if not b then return end
+
+        local badge = (b.kind == "BOUNTY")
+            and DS.T("CONTRATO ACTIVO (" .. tostring(b.gold or 0) .. "g)", "ACTIVE BOUNTY (" .. tostring(b.gold or 0) .. "g)")
+            or  DS.T("VENDETTA 48H (+25 pts)", "VENDETTA 48H (+25 pts)")
+        if tooltip.AddLine then
+            pcall(tooltip.AddLine, tooltip, "|cFFF0C759[Dread Syndicate]|r |cFFE03540" .. badge .. "|r")
+        end
+    else
+        -- Friendly guildmate: display Hall of Infamy prestige throne(s) if they hold one!
+        if not (DS.Infamy and DS.Infamy.GetPrimaryTitleDef) then return end
+        local def, extra, label = DS.Infamy.GetPrimaryTitleDef(name)
+        if not def or label == "" then return end
+        local suffix = extra > 0 and (" (+" .. tostring(extra) .. ")") or ""
+        local iconTag = def.icon and ("|T" .. def.icon .. ":13:13:0:0|t ") or ""
+        if tooltip.AddLine then
+            pcall(tooltip.AddLine, tooltip,
+                "|cFF9E121B[Dread Syndicate]|r " .. iconTag .. "|c" .. (def.hex or "FFFFD740") .. label .. suffix .. "|r")
+        end
     end
 end
 

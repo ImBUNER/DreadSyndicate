@@ -65,6 +65,26 @@ function DS.Infamy.GetPlayerTitles(playerName)
     return out
 end
 
+-- Returns highest-priority active Hall of Infamy throne definition + count of additional thrones
+function DS.Infamy.GetPrimaryTitleDef(playerName)
+    DS.Infamy.EnsureInit()
+    playerName = DS.NormalizeName(playerName)
+    if playerName == "" or not DS.db then return nil, 0, "" end
+    local primaryDef = nil
+    local count = 0
+    for i = 1, #DS.INFAMY_TITLES do
+        local def = DS.INFAMY_TITLES[i]
+        local st = DS.db.infamy[def.id]
+        if st and st.holder and DS.IsSamePlayer(st.holder, playerName) and not st.hibernating then
+            if not primaryDef then primaryDef = def end
+            count = count + 1
+        end
+    end
+    if not primaryDef then return nil, 0, "" end
+    local label = DS.GetLang() == "ES" and primaryDef.es or primaryDef.en
+    return primaryDef, math.max(0, count - 1), label
+end
+
 function DS.Infamy.GetReignSummary(titleId)
     DS.Infamy.EnsureInit()
     local st = DS.db.infamy[titleId]

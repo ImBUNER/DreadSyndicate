@@ -6,11 +6,17 @@
 local _, DS = ...
 DS.Combat = {}
 
-local recentEnemies = {}   -- [name] = { name, guid, class, level, faction, lastSeen, engagedAt, wasAlive, deadReportedAt }
+local recentEnemies = {}   -- [name] = { name, guid, class, race, level, isTrivial, faction, lastSeen, engagedAt, wasAlive, deadReportedAt }
 local recentKillDedupe = {} -- [name] = timestamp (prevents 3s duplicate triggers)
+local enemyMetaByName = {}  -- [lowerName] = { name, guid, class, race, level, isTrivial, updatedAt }
+local enemyMetaByGUID = {}  -- [guid] = same record
+local enemyMetaCount = 0
+local ENEMY_CACHE_MAX = 250
+local ENEMY_CACHE_TTL = 1800
 local lastDeathAt = 0
 local deathLocked = false  -- Prevents double PLAYER_DEAD (e.g. on spirit release) until PLAYER_ALIVE / PLAYER_UNGHOST
 local lastLifetimeHK = 0
+local lastHonorGainAt = 0
 local duelGraceUntil = 0
 local inCombat = false
 
@@ -19,6 +25,101 @@ local streakState = {
     count = 0,
     lastKillAt = 0,
 }
+
+local function PruneEnemyMetaCache(now)
+    if enemyMetaCount < ENEMY_CACHE_MAX then return end
+    local oldestKey, oldestTs = nil, now + 1
+    for k, rec in pairs(enemyMetaByName) do
+        if (now - (rec.updatedAt or 0)) > ENEMY_CACHE_TTL then
+            if rec.guid and rec.guid ~= "" then enemyMetaByGUID[rec.guid] = nil end
+            enemyMetaByName[k] = nil
+            enemyMetaCount = math.max(0, enemyMetaCount - 1)
+        elseif (rec.updatedAt or 0) < oldestTs then
+            oldestTs = rec.updatedAt or 0
+            oldestKey = k
+        end
+    end
+    if enemyMetaCount >= ENEMY_CACHE_MAX and oldestKey and enemyMetaByName[oldestKey] then
+        local old = enemyMetaByName[oldestKey]
+        if old.guid and old.guid ~= "" then enemyMetaByGUID[old.guid] = nil end
+        enemyMetaByName[oldestKey] = nil
+        enemyMetaCount = math.max(0, enemyMetaCount - 1)
+    end
+end
+
+local function CacheEnemyMeta(name, guid, classFile, raceFile, level, isTrivial)
+    name = DS.NormalizeName(name)
+    if name == "" then return nil end
+    local now = DS.Now()
+    local key = name:lower()
+    local rec = enemyMetaByName[key]
+    if not rec then
+        PruneEnemyMetaCache(now)
+        rec = {
+            name = name,
+            guid = "",
+            class = "",
+            race = "",
+            level = 0,
+            isTrivial = false,
+            updatedAt = now,
+        }
+        enemyMetaByName[key] = rec
+        enemyMetaCount = enemyMetaCount + 1
+    end
+    -- Prefer full "First Last" name if newer sighting has surname
+    if name:find(" ", 1, true) or not rec.name:find(" ", 1, true) then
+        rec.name = name
+    end
+    if guid and guid ~= "" then
+        rec.guid = guid
+        enemyMetaByGUID[guid] = rec
+    end
+    if classFile and classFile ~= "" then rec.class = classFile end
+    if raceFile and raceFile ~= "" then rec.race = raceFile end
+    if level and level > 0 then rec.level = level end
+    if isTrivial ~= nil then rec.isTrivial = isTrivial and true or false end
+    rec.updatedAt = now
+    return rec
+end
+
+function DS.Combat.GetCachedEnemyInfo(nameOrGuid)
+    local raw = DS.Trim(DS.SafeStr(nameOrGuid, ""))
+    if raw == "" then return nil end
+    local now = DS.Now()
+    local byG = enemyMetaByGUID[raw]
+    if byG and (now - (byG.updatedAt or 0)) <= ENEMY_CACHE_TTL then
+        return byG
+    end
+    local low = raw:lower()
+    local byN = enemyMetaByName[low]
+    if byN and (now - (byN.updatedAt or 0)) <= ENEMY_CACHE_TTL then
+        return byN
+    end
+    for _, rec in pairs(enemyMetaByName) do
+        if (now - (rec.updatedAt or 0)) <= ENEMY_CACHE_TTL and DS.IsSamePlayer(rec.name, raw) then
+            return rec
+        end
+    end
+    return nil
+end
+
+function DS.Combat.EnrichEnemyInfo(info)
+    if not info then return nil end
+    local cached = (info.guid and info.guid ~= "" and DS.Combat.GetCachedEnemyInfo(info.guid))
+        or (info.name and info.name ~= "" and DS.Combat.GetCachedEnemyInfo(info.name))
+    if cached then
+        if (not info.name or info.name == "" or not info.name:find(" ", 1, true)) and cached.name and cached.name:find(" ", 1, true) then
+            info.name = cached.name
+        end
+        if (not info.guid or info.guid == "") and cached.guid and cached.guid ~= "" then info.guid = cached.guid end
+        if (not info.class or info.class == "") and cached.class and cached.class ~= "" then info.class = cached.class end
+        if (not info.race or info.race == "") and cached.race and cached.race ~= "" then info.race = cached.race end
+        if ((tonumber(info.level) or 0) <= 0) and (cached.level or 0) > 0 then info.level = cached.level end
+        if info.isTrivial == nil and cached.isTrivial then info.isTrivial = true end
+    end
+    return info
+end
 
 -- ============================================================================
 -- Environment & Group Helpers
@@ -83,9 +184,13 @@ function DS.Combat.InspectUnit(unit, markEngaged)
     end
     local level = _G.UnitLevel and DS.SafeNum(_G.UnitLevel(unit), 0) or 0
     if level < 0 then level = 60 end -- Skull/boss-level enemy player
+    local isTrivial = _G.UnitIsTrivial and DS.SafeBool(_G.UnitIsTrivial(unit), false) or false
     local guid = _G.UnitGUID and DS.SafeStr(_G.UnitGUID(unit), "") or ""
     local isDead = _G.UnitIsDeadOrGhost and DS.SafeBool(_G.UnitIsDeadOrGhost(unit), false) or false
     local isFeign = _G.UnitIsFeignDeath and DS.SafeBool(_G.UnitIsFeignDeath(unit), false) or false
+
+    -- Always populate persistent in-memory GUID/Name cache so kills/deaths retain class, race & level
+    CacheEnemyMeta(name, guid, classFile, raceFile, level, isTrivial)
 
     local now = DS.Now()
     local info = recentEnemies[name]
@@ -96,6 +201,7 @@ function DS.Combat.InspectUnit(unit, markEngaged)
             class = classFile,
             race = raceFile,
             level = level,
+            isTrivial = isTrivial,
             faction = unitFaction,
             lastSeen = now,
             engagedAt = markEngaged and now or 0,
@@ -109,6 +215,7 @@ function DS.Combat.InspectUnit(unit, markEngaged)
         if classFile ~= "" then info.class = classFile end
         if raceFile ~= "" then info.race = raceFile end
         if level > 0 then info.level = level end
+        info.isTrivial = isTrivial
         if markEngaged then info.engagedAt = now end
     end
 
@@ -154,30 +261,39 @@ local function GetStreakBonus(streak)
     return 0
 end
 
-function DS.Combat.RecordOpenWorldKill(victimInfo, forcedType)
+function DS.Combat.RecordOpenWorldKill(victimInfo, forcedType, honorConfirmed)
     if not DS.db or not DS.IsMember() then return false end
     if not DS.Combat.IsOpenWorld() or DS.Combat.IsInDuel() then return false end
+    if not victimInfo then return false end
 
-    local vName = DS.NormalizeName(victimInfo and victimInfo.name or "")
+    DS.Combat.EnrichEnemyInfo(victimInfo)
+    local vName = DS.NormalizeName(victimInfo.name or "")
     if vName == "" then return false end
 
     local now = DS.Now()
-    -- 3-second dedupe between PLAYER_PVP_KILLS_CHANGED & UNIT_HEALTH detectors
+    -- 3-second dedupe between PARTY_KILL, PLAYER_PVP_KILLS_CHANGED & UNIT_HEALTH detectors
     if recentKillDedupe[vName] and (now - recentKillDedupe[vName]) < 3 then
+        -- Still retroactively mark honorVerified if honor confirmation just arrived
+        if honorConfirmed and DS.db.bloodLedger and DS.db.bloodLedger[1] and DS.db.bloodLedger[1].victim == vName then
+            DS.db.bloodLedger[1].honorVerified = true
+        end
         return false
     end
     recentKillDedupe[vName] = now
 
     local vClass = DS.SafeStr(victimInfo.class, "")
+    local vRace = DS.SafeStr(victimInfo.race, "")
     local vLevel = DS.SafeNum(victimInfo.level, DS.player.level)
+    local isTrivial = victimInfo.isTrivial == true
     local mapID, x, y, zoneText = DS.Data.GetCurrentPlayerLocation()
     local groupMode, groupSize = DS.Combat.GetGroupMode()
 
     -- Anti-farm check: max 1 credited kill per same victim every 24h
     local lastFarm = DS.db.antiFarm[vName] or 0
     local isFarmDuplicate = (now - lastFarm) < 86400
-    -- Level fairness: rival must be >= playerLevel - 2 (at 60: 58-60)
-    local levelValid = (vLevel == 0) or (vLevel >= (DS.player.level - 2))
+    -- Level fairness + anti-grey: trivial/grey enemies NEVER award PvP credit points (bounties/vendettas still complete)
+    local levelValid = (not isTrivial) and ((vLevel == 0) or (vLevel >= (DS.player.level - 2)))
+    local honorVerified = (honorConfirmed == true) or ((now - lastHonorGainAt) <= 5)
 
     -- Determine Kill Type (BOUNTY / VENDETTA / SOLO / SQUAD)
     local killType = forcedType
@@ -223,7 +339,7 @@ function DS.Combat.RecordOpenWorldKill(victimInfo, forcedType)
         killerClass = DS.player.class,
         victim = vName,
         victimClass = vClass,
-        victimRace = DS.SafeStr(victimInfo.race, ""),
+        victimRace = vRace,
         victimLevel = vLevel,
         killType = killType,
         groupMode = groupMode,
@@ -235,6 +351,7 @@ function DS.Combat.RecordOpenWorldKill(victimInfo, forcedType)
         x = x,
         y = y,
         valid = levelValid and not isFarmDuplicate,
+        honorVerified = honorVerified,
     }
     table.insert(DS.db.bloodLedger, 1, entry)
     local maxLog = DS.db.config.maxKillLog or 500
@@ -278,7 +395,7 @@ function DS.Combat.RecordOpenWorldKill(victimInfo, forcedType)
         DS.Infamy.Recalculate()
     end
 
-    -- Broadcast to Guild (compact LoL-style banner with rank insignia + clickable map pin)
+    -- Broadcast to Guild (compact LoL-style banner with rank insignia + clickable map pin + race)
     DS.Comm.SendGuild("KILL", {
         entry.killer,
         tostring(entry.killerRank),
@@ -292,6 +409,7 @@ function DS.Combat.RecordOpenWorldKill(victimInfo, forcedType)
         tostring(entry.x),
         tostring(entry.y),
         entry.zoneText,
+        entry.victimRace,
     })
 
     DS.FireCallback("KILL_BANNER", entry)
@@ -320,6 +438,8 @@ function DS.Combat.RecordOpenWorldDeath(attackerInfo)
     if not DS.db or not DS.IsMember() then return false end
     if not DS.Combat.IsOpenWorld() or DS.Combat.IsInDuel() then return false end
     if not attackerInfo then return false end
+
+    DS.Combat.EnrichEnemyInfo(attackerInfo)
 
     local now = DS.Now()
     if deathLocked or (now - lastDeathAt) < 10 then
@@ -486,7 +606,7 @@ DS.Comm.Register("FALL", function(fields, sender)
     end
 
     if DS.Bounties and DS.Bounties.PublishAutoVendetta then
-        DS.Bounties.PublishAutoVendetta(entry.killer, entry.killerClass, entry.killerLevel, entry.mapID, entry.x, entry.y, entry.victim, true)
+        DS.Bounties.PublishAutoVendetta(entry.killer, entry.killerClass, entry.killerLevel, entry.mapID, entry.x, entry.y, entry.victim, true, entry.killerRace)
     end
 
     DS.FireCallback("FALL_BANNER", entry)
@@ -553,6 +673,7 @@ combatFrame:RegisterEvent("NAME_PLATE_UNIT_ADDED")
 combatFrame:RegisterEvent("UNIT_TARGET")
 combatFrame:RegisterEvent("UNIT_HEALTH")
 combatFrame:RegisterEvent("UNIT_FLAGS")
+combatFrame:RegisterEvent("PARTY_KILL")
 combatFrame:RegisterEvent("PLAYER_PVP_KILLS_CHANGED")
 combatFrame:RegisterEvent("CHAT_MSG_COMBAT_HONOR_GAIN")
 combatFrame:RegisterEvent("PLAYER_DEAD")
@@ -564,7 +685,7 @@ combatFrame:RegisterEvent("DUEL_REQUESTED")
 combatFrame:RegisterEvent("DUEL_INBOUNDS")
 combatFrame:RegisterEvent("DUEL_FINISHED")
 
-combatFrame:SetScript("OnEvent", function(_, event, arg1)
+combatFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST" then
         if not (_G.UnitIsDeadOrGhost and DS.SafeBool(_G.UnitIsDeadOrGhost("player"), false)) then
             deathLocked = false
@@ -597,14 +718,48 @@ combatFrame:SetScript("OnEvent", function(_, event, arg1)
         if unit == "target" or unit == "mouseover" or unit:sub(1, 9) == "nameplate" then
             DS.Combat.InspectUnit(unit, inCombat)
         end
+    elseif event == "PARTY_KILL" then
+        if not DS.Combat.IsOpenWorld() or DS.Combat.IsInDuel() then return end
+        local attackerGUID = DS.SafeStr(arg1, "")
+        local targetGUID = DS.SafeStr(arg2, "")
+        if attackerGUID == "" or targetGUID == "" then return end
+        local myGUID = _G.UnitGUID and DS.SafeStr(_G.UnitGUID("player"), "") or ""
+        if myGUID ~= "" and attackerGUID ~= myGUID then return end
+        local cached = DS.Combat.GetCachedEnemyInfo(targetGUID)
+        if not cached then
+            -- Fallback: check live target/mouseover/nameplates for matching GUID
+            local probes = { "target", "mouseover" }
+            for i = 1, 20 do probes[#probes + 1] = "nameplate" .. i end
+            for i = 1, #probes do
+                local u = probes[i]
+                if _G.UnitExists and DS.SafeBool(_G.UnitExists(u), false) then
+                    local ug = _G.UnitGUID and DS.SafeStr(_G.UnitGUID(u), "") or ""
+                    if ug == targetGUID then
+                        cached = DS.Combat.InspectUnit(u, true)
+                        break
+                    end
+                end
+            end
+        end
+        if cached then
+            DS.Combat.RecordOpenWorldKill(cached, nil, (DS.Now() - lastHonorGainAt) <= 5)
+        end
     elseif event == "PLAYER_PVP_KILLS_CHANGED" then
         if not DS.Combat.IsOpenWorld() or DS.Combat.IsInDuel() then return end
         local hk = _G.GetPVPLifetimeStats and DS.SafeNum(_G.GetPVPLifetimeStats(), lastLifetimeHK) or lastLifetimeHK
         if hk > lastLifetimeHK then
             lastLifetimeHK = hk
+            lastHonorGainAt = DS.Now()
+            -- Retroactively confirm honor on a kill recorded within the last 5 seconds
+            if DS.db and DS.db.bloodLedger and DS.db.bloodLedger[1] then
+                local top = DS.db.bloodLedger[1]
+                if DS.IsSamePlayer(top.killer, DS.player.name) and (lastHonorGainAt - (top.ts or 0)) <= 5 then
+                    top.honorVerified = true
+                end
+            end
             local victim = FindMostRecentAttacker()
             if victim then
-                DS.Combat.RecordOpenWorldKill(victim)
+                DS.Combat.RecordOpenWorldKill(victim, nil, true)
             end
         end
     elseif event == "CHAT_MSG_COMBAT_HONOR_GAIN" then
@@ -614,6 +769,7 @@ combatFrame:SetScript("OnEvent", function(_, event, arg1)
         -- Parse English ("<Name> dies, honorable kill...") or Spanish ("<Name> muere, muerte con honor...")
         local vName = msg:match("^(.+) dies,") or msg:match("^(.+) muere,")
         if vName then
+            lastHonorGainAt = DS.Now()
             vName = DS.NormalizeName(vName)
             local cached = recentEnemies[vName]
             if not cached then
@@ -621,8 +777,14 @@ combatFrame:SetScript("OnEvent", function(_, event, arg1)
                     if DS.IsSamePlayer(k, vName) then cached = info; break end
                 end
             end
+            if not cached then
+                local meta = DS.Combat.GetCachedEnemyInfo(vName)
+                if meta then
+                    cached = { name = meta.name, guid = meta.guid, class = meta.class, race = meta.race, level = meta.level, isTrivial = meta.isTrivial }
+                end
+            end
             cached = cached or { name = vName, class = "", race = "", level = DS.player.level }
-            DS.Combat.RecordOpenWorldKill(cached)
+            DS.Combat.RecordOpenWorldKill(cached, nil, true)
         end
     elseif event == "PLAYER_DEAD" then
         if not DS.Combat.IsOpenWorld() or DS.Combat.IsInDuel() then return end

@@ -5,7 +5,7 @@
 ## Notes-esES: [SOLO HORDA - Soporte global en desarrollo] Addon oficial PvP, Pruebas, Contratos, Radar, BGs y Salón de la Infamia para <Dread Syndicate> en WoW Forever.
 ## Notes-esMX: [SOLO HORDA - Soporte global en desarrollo] Addon oficial PvP, Pruebas, Contratos, Radar, BGs y Salón de la Infamia para <Dread Syndicate> en WoW Forever.
 ## Author: Discarded (Buner)
-## Version: 1.0.30
+## Version: 1.0.31
 ## X-Curse-Project-ID: 1920746
 ## IconTexture: Interface\AddOns\DreadSyndicate\Media\emblem
 ## SavedVariables: DreadSyndicateDB
@@ -25,5 +25,6 @@ Infamy.lua
 Command.lua
 UI\Theme.lua
 UI\Overlays.lua
+UI\Nameplates.lua
 UI\MainFrame.lua
 UI\Minimap.lua
