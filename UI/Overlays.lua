@@ -78,7 +78,13 @@ function DS.Overlays.ShowOnboarding(step, readOnlyOath)
         motto:SetWidth(440)
         motto:SetPoint("TOP", title, "BOTTOM", 0, -12)
 
-        local sub = track(DS.UI.CreateLabel(c, DS.L("SELECT_LANG_SUB"), 11, DS.COLORS.STEEL_DIM, "CENTER"))
+        local subText = DS.IsMember()
+            and DS.L("SELECT_LANG_SUB")
+            or  DS.T(
+                "Portal Público en WoW Forever: encarga Contratos PvP con oro o postula para unirte a <Dread Syndicate>. Elige tu idioma:",
+                "Public Portal on WoW Forever: commission gold PvP Bounties or apply to join <Dread Syndicate>. Choose your language:"
+            )
+        local sub = track(DS.UI.CreateLabel(c, subText, 11, DS.COLORS.STEEL_DIM, "CENTER"))
         sub:SetWidth(440)
         sub:SetPoint("TOP", motto, "BOTTOM", 0, -18)
 
@@ -489,7 +495,7 @@ local function BuildBroadcastBanner()
     return f
 end
 
-function DS.Overlays.ShowBanner(catText, titleText, bodyText, borderColor, actionLabel, onAction, action2Label, onAction2)
+function DS.Overlays.ShowBanner(catText, titleText, bodyText, borderColor, actionLabel, onAction, action2Label, onAction2, durationSec)
     local f = BuildBroadcastBanner()
     PositionBroadcastBanner(f)
     DS.UI.ApplyBackdrop(f, DS.COLORS.OBSIDIAN, borderColor or DS.COLORS.GOLD, 1)
@@ -521,8 +527,9 @@ function DS.Overlays.ShowBanner(catText, titleText, bodyText, borderColor, actio
     f:Show()
     f._tok = (f._tok or 0) + 1
     local tok = f._tok
+    local dur = tonumber(durationSec) or 6.0
     if _G.C_Timer and _G.C_Timer.After then
-        _G.C_Timer.After(6.0, function()
+        _G.C_Timer.After(dur, function()
             if f._tok == tok then f:Hide() end
         end)
     end
@@ -793,10 +800,12 @@ end
 
 local discordModalFrame
 
-function DS.Overlays.ShowDiscordModal()
-    if not DS.IsMember() then return end
+function DS.Overlays.ShowDiscordModal(isRecruitAccepted, officerName, customUrl)
+    local lastApp = DS.char and DS.char.lastApplication
+    local acceptedExtern = (lastApp and lastApp.status == "ACCEPTED") or (isRecruitAccepted == true)
+    if not DS.IsMember() and not acceptedExtern then return end
     if not discordModalFrame then
-        local f = DS.UI.CreatePanel("DreadSyndicateDiscordModal", _G.UIParent, 430, 210, DS.COLORS.OBSIDIAN, DS.COLORS.DISCORD, 2)
+        local f = DS.UI.CreatePanel("DreadSyndicateDiscordModal", _G.UIParent, 440, 224, DS.COLORS.OBSIDIAN, DS.COLORS.DISCORD, 2)
         f:SetPoint("CENTER")
         f:SetFrameStrata("DIALOG")
         f:SetMovable(true)
@@ -814,22 +823,38 @@ function DS.Overlays.ShowDiscordModal()
     DS.UI.ClearChildren(f.content)
     local track = function(w) return DS.UI.TrackChild(f.content, w) end
     local c = f.content
-    local inviteUrl = (DS.db and DS.db.config and DS.db.config.discordInvite) or "https://discord.gg/hGAb8NZRvh"
+    local inviteUrl = (customUrl and customUrl ~= "" and customUrl)
+        or (lastApp and lastApp.discord and lastApp.discord ~= "" and lastApp.discord)
+        or (DS.db and DS.db.config and DS.db.config.discordInvite)
+        or "https://discord.gg/hGAb8NZRvh"
 
     local ico = track(c:CreateTexture(nil, "ARTWORK"))
     ico:SetSize(38, 38)
     ico:SetTexture(DS.MEDIA.DISCORD)
     ico:SetPoint("TOPLEFT", 0, 0)
 
-    local title = track(DS.UI.CreateLabel(c, DS.L("DISCORD_MODAL_TITLE"), 13, DS.COLORS.BONE, "LEFT"))
+    local modalTitle = (not DS.IsMember() and acceptedExtern)
+        and DS.T("¡POSTULACIÓN ACEPTADA! — <DREAD SYNDICATE>", "APPLICATION ACCEPTED! — <DREAD SYNDICATE>")
+        or  DS.L("DISCORD_MODAL_TITLE")
+    local offLabel = (officerName and officerName ~= "") and officerName
+        or (lastApp and lastApp.officer and lastApp.officer ~= "" and lastApp.officer)
+        or "Discarded Namtar"
+    local modalSub = (not DS.IsMember() and acceptedExtern)
+        and DS.T(
+            "¡Bienvenido! Copia el enlace (Ctrl + C) y entra a nuestro Discord para hablar con " .. offLabel .. " y coincidir en el juego para darte invite.",
+            "Welcome! Copy the link (Ctrl + C) and join our Discord to chat with " .. offLabel .. " and coordinate your in-game guild invite."
+        )
+        or  DS.L("DISCORD_MODAL_SUB")
+
+    local title = track(DS.UI.CreateLabel(c, modalTitle, 13, (not DS.IsMember() and acceptedExtern) and DS.COLORS.GREEN or DS.COLORS.BONE, "LEFT"))
     title:SetPoint("LEFT", ico, "RIGHT", 10, 6)
 
-    local sub = track(DS.UI.CreateLabel(c, DS.L("DISCORD_MODAL_SUB"), 10, DS.COLORS.STEEL_DIM, "LEFT"))
-    sub:SetWidth(340)
+    local sub = track(DS.UI.CreateLabel(c, modalSub, 10, DS.COLORS.STEEL_DIM, "LEFT"))
+    sub:SetWidth(350)
     sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
 
-    local box = track(DS.UI.CreateInput(c, 396, 30, nil))
-    box:SetPoint("TOPLEFT", 0, -68)
+    local box = track(DS.UI.CreateInput(c, 406, 30, nil))
+    box:SetPoint("TOPLEFT", 0, -76)
     box:SetText(inviteUrl)
     box:SetScript("OnTextChanged", function(self)
         if self:GetText() ~= inviteUrl then
@@ -960,7 +985,10 @@ function DS.Overlays.FlushPendingAlerts()
     elseif alert.kind == "BROADCAST" and alert.broadcast then
         local bc = alert.broadcast
         local rInfo = DS.GetRankInfo(bc.authorRank or 0)
-        DS.Overlays.ShowBanner(bc.category .. " · " .. bc.author .. " (" .. rInfo.name .. ")", bc.title, bc.body, DS.COLORS.CRIMSON_BRIGHT)
+        local bcCat = (bc.category == "CALL_TO_ARMS" and DS.T("LLAMADA A LAS ARMAS", "CALL TO ARMS"))
+            or (bc.category == "DISCIPLINE" and DS.T("DISCIPLINA", "DISCIPLINE"))
+            or DS.T("DECRETO", "DECREE")
+        DS.Overlays.ShowBanner(bcCat .. " · " .. bc.author .. " (" .. rInfo.name .. ")", bc.title, bc.body, DS.COLORS.CRIMSON_BRIGHT)
     elseif alert.kind == "EVENT" and alert.event then
         local ev = alert.event
         DS.Overlays.ShowBanner(DS.L("NEW_EVENT_ALERT"), ev.title, ev.whenText .. (ev.prizeGold > 0 and (" · " .. ev.prizeGold .. "g") or ""), DS.COLORS.GOLD_BRIGHT)
@@ -981,13 +1009,57 @@ DS.RegisterCallback("ZONE_UPDATED", function() DS.Overlays.RefreshHUD() end)
 DS.RegisterCallback("ENTERING_WORLD", function() DS.Overlays.RefreshHUD() end)
 DS.RegisterCallback("LANG_CHANGED", function() DS.Overlays.RefreshHUD() end)
 DS.RegisterCallback("CORE_LOGIN", function() DS.Overlays.RefreshHUD() end)
+DS.RegisterCallback("PLAYER_INFO_UPDATED", function() DS.Overlays.RefreshHUD() end)
+DS.RegisterCallback("ROSTER_UPDATED", function() DS.Overlays.RefreshHUD() end)
 DS.RegisterCallback("OPEN_ONBOARDING", function(force)
     if force then DS.Overlays.ShowOnboarding(1, false) end
 end)
 
+-- First-install auto-welcome for external players so they immediately discover Hire & Apply
+local outsiderWelcomeChecked = false
+DS.RegisterCallback("ENTERING_WORLD", function()
+    if outsiderWelcomeChecked then return end
+    if not (_G.C_Timer and _G.C_Timer.After) then return end
+    _G.C_Timer.After(3.0, function()
+        if outsiderWelcomeChecked or not DS.db or not DS.char then return end
+        -- If player is in a guild whose name hasn't finished loading from WoW yet, wait slightly longer
+        if _G.IsInGuild and DS.SafeBool(_G.IsInGuild(), false) and not DS.player.guildName then
+            DS.RefreshPlayerInfo()
+            if not DS.player.guildName then return end
+        end
+        outsiderWelcomeChecked = true
+        if DS.IsMember() then return end
+        if DS.char.onboardingDone then return end
+        if IsInCombatNow() then return end
+        if onboardingFrame and onboardingFrame:IsShown() then return end
+        local mf = _G.DreadSyndicateMainFrame
+        if mf and mf.IsShown and mf:IsShown() then return end
+
+        if not DS.db.lang then
+            DS.Overlays.ShowOnboarding(1, false)
+        else
+            DS.char.onboardingDone = true
+            DS.Overlays.ShowBanner(
+                DS.T("PORTAL PÚBLICO · <DREAD SYNDICATE>", "PUBLIC PORTAL · <DREAD SYNDICATE>"),
+                DS.T("Contratos PvP y Reclutamiento Abierto", "PvP Bounties & Open Recruitment"),
+                DS.T("Encarga una cabeza o postula a la hermandad.", "Commission a bounty or apply to the guild."),
+                DS.COLORS.GOLD_BRIGHT,
+                DS.T("Postular", "Apply"),
+                function() DS.FireCallback("OPEN_PUBLIC_TAB", "APPLY") end,
+                DS.T("Contratar", "Hire"),
+                function() DS.FireCallback("OPEN_PUBLIC_TAB", "HIRE") end,
+                11.0
+            )
+        end
+    end)
+end)
+
 DS.RegisterCallback("OFFICER_BROADCAST", function(bc)
     local rInfo = DS.GetRankInfo(bc.authorRank or 0)
-    DS.Overlays.ShowBanner(bc.category .. " · " .. bc.author .. " (" .. rInfo.name .. ")", bc.title, bc.body, DS.COLORS.CRIMSON_BRIGHT)
+    local bcCat = (bc.category == "CALL_TO_ARMS" and DS.T("LLAMADA A LAS ARMAS", "CALL TO ARMS"))
+        or (bc.category == "DISCIPLINE" and DS.T("DISCIPLINA", "DISCIPLINE"))
+        or DS.T("DECRETO", "DECREE")
+    DS.Overlays.ShowBanner(bcCat .. " · " .. bc.author .. " (" .. rInfo.name .. ")", bc.title, bc.body, DS.COLORS.CRIMSON_BRIGHT)
 end)
 
 DS.RegisterCallback("THRONE_SEIZED", function(alert)

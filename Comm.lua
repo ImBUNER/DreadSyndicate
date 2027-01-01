@@ -214,6 +214,7 @@ function DS.Comm.NotifyGMInstall(rec, ver, oathSigned, relayedBy)
         DS.Print("|cFFC49B3E[GM]|r " .. msgText .. DS.T(" (guardado en Buzón GM)", " (saved in GM Vault)"))
         PlayGMChime()
         DS.FireCallback("COMMAND_UPDATED")
+        DS.FireCallback("GM_VAULT_ALERT", { title = rec.name, body = msgText })
         notifiedInstall = true
     elseif oathSigned and not rec.gmOathNotified then
         rec.oathSigned = true
@@ -238,6 +239,7 @@ function DS.Comm.NotifyGMInstall(rec, ver, oathSigned, relayedBy)
         DS.Print("|cFFC49B3E[GM]|r " .. msgText)
         PlayGMChime()
         DS.FireCallback("COMMAND_UPDATED")
+        DS.FireCallback("GM_VAULT_ALERT", { title = rec.name, body = msgText })
     end
 
     return notifiedInstall
@@ -373,14 +375,13 @@ commFrame:SetScript("OnEvent", function(_, event, prefix, msg, channel, sender)
     end
 end)
 
-DS.RegisterCallback("CORE_LOGIN", function()
-    if _G.C_ChatInfo and _G.C_ChatInfo.RegisterAddonMessagePrefix then
-        pcall(_G.C_ChatInfo.RegisterAddonMessagePrefix, DS.PREFIX)
-    elseif _G.RegisterAddonMessagePrefix then
-        pcall(_G.RegisterAddonMessagePrefix, DS.PREFIX)
-    end
-    -- Announce presence to guild on login
-    if DS.IsMember() then
+local didMemberAnnounce = false
+local didGMCatchup = false
+
+local function TryMemberLoginSync()
+    if not DS.IsMember() then return end
+    if not didMemberAnnounce then
+        didMemberAnnounce = true
         local mapID, x, y = DS.Data.GetCurrentPlayerLocation()
         local oathFlag = (DS.char and DS.char.oathSigned) and "1" or "0"
         DS.Comm.SendGuild("AUD_ACK", {
@@ -395,9 +396,10 @@ DS.RegisterCallback("CORE_LOGIN", function()
             tostring(y),
             oathFlag,
         }, 2)
-
-        -- GM-only silent catch-up 4s after login: catches online installers AND offline installs relayed by guildmates
-        if DS.IsGM() and _G.C_Timer and _G.C_Timer.After then
+    end
+    if DS.IsGM() and not didGMCatchup then
+        didGMCatchup = true
+        if _G.C_Timer and _G.C_Timer.After then
             _G.C_Timer.After(4, function()
                 if DS.IsGM() then
                     DS.Comm.SendGuild("AUD_REQ", { DS.VERSION }, 5)
@@ -406,4 +408,16 @@ DS.RegisterCallback("CORE_LOGIN", function()
             end)
         end
     end
+end
+
+DS.RegisterCallback("CORE_LOGIN", function()
+    if _G.C_ChatInfo and _G.C_ChatInfo.RegisterAddonMessagePrefix then
+        pcall(_G.C_ChatInfo.RegisterAddonMessagePrefix, DS.PREFIX)
+    elseif _G.RegisterAddonMessagePrefix then
+        pcall(_G.RegisterAddonMessagePrefix, DS.PREFIX)
+    end
+    TryMemberLoginSync()
 end)
+
+DS.RegisterCallback("ROSTER_UPDATED", TryMemberLoginSync)
+DS.RegisterCallback("PLAYER_INFO_UPDATED", TryMemberLoginSync)
