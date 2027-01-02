@@ -42,14 +42,14 @@ DS.LOCALES = {
 
     -- Public Portal Tabs
     TAB_HIRE     = { ES = "Contratar al Sindicato", EN = "Hire the Syndicate" },
-    TAB_APPLY    = { ES = "Postular a la Hermandad",EN = "Apply to the Guild" },
+    TAB_APPLY    = { ES = "Postular al Sindicato",  EN = "Apply to the Syndicate" },
 
     -- Sidebar Footer
     OATH_SEALED  = { ES = "Pacto de Sangre · Sellado", EN = "Blood Oath · Sealed" },
     DISCORD_BTN  = { ES = "Discord del Sindicato",     EN = "Syndicate Discord" },
     DISCORD_MODAL_TITLE = { ES = "DISCORD OFICIAL — <DREAD SYNDICATE>", EN = "OFFICIAL DISCORD — <DREAD SYNDICATE>" },
     DISCORD_MODAL_SUB   = {
-        ES = "Invitación privada para miembros de la hermandad. Pulsa Ctrl + C para copiar el enlace y ábrelo en tu navegador o Discord.",
+        ES = "Invitación privada para miembros del Sindicato. Pulsa Ctrl + C para copiar el enlace y ábrelo en tu navegador o Discord.",
         EN = "Member invite for <Dread Syndicate>. Press Ctrl + C to copy the link and paste it in your browser or Discord.",
     },
     DISCORD_COPY_HINT = { ES = "Enlace seleccionado — pulsa Ctrl + C para copiar", EN = "Link highlighted — press Ctrl + C to copy" },
@@ -70,18 +70,18 @@ DS.LOCALES = {
     },
     OATH_RULES = {
         ES = {
-            "1. Uso obligatorio del addon DreadSyndicate actualizado mientras juegas en la hermandad.",
+            "1. Uso obligatorio del addon DreadSyndicate actualizado mientras formes parte del Sindicato.",
             "2. Respeto absoluto a la cadena de mando y cumplimiento fiel de todo contrato aceptado.",
             "3. Cero trampas: prohibido pactar muertes (kill-trading) para inflar pruebas o puntos.",
             "4. Cero acoso fuera de contrato: respeta los Términos de Servicio en todo momento.",
             "5. Prohibido abusar del botón SOS o desertar de Battlegrounds en escuadra.",
         },
         EN = {
-            "1. Mandatory use of an up-to-date DreadSyndicate addon while active in the guild.",
+            "1. Mandatory use of an up-to-date DreadSyndicate addon while active in the Syndicate.",
             "2. Strict respect for the chain of command and full execution of every accepted contract.",
             "3. Zero cheating: kill-trading to boost trials, points, or titles is strictly forbidden.",
             "4. Zero obsessive griefing outside contracts: abide by Terms of Service at all times.",
-            "5. Never abuse the SOS beacon or desert guild Battleground squads.",
+            "5. Never abuse the SOS beacon or desert Syndicate Battleground squads.",
         },
     },
     OATH_WARN  = { ES = "Incumplir este Código conlleva expulsión inmediata.", EN = "Breaking this Code results in immediate expulsion." },
@@ -108,11 +108,11 @@ DS.LOCALES = {
     TENURE_DAYS = { ES = "Antigüedad Slayer: %d / %d días", EN = "Slayer Tenure: %d / %d days" },
     NO_DEADLINE = { ES = "Sin plazo máximo", EN = "No maximum deadline" },
     REQ_SOLO_KILLS = { ES = "Solo Kills Mundo Abierto (rival >= niv-2)", EN = "Open-World Solo Kills (rival >= lvl-2)" },
-    REQ_GUILD_BGS  = { ES = "Battlegrounds con Hermandad", EN = "Guild Battlegrounds" },
-    REQ_BG_WINS    = { ES = "Victorias en BG con Hermandad", EN = "Guild BG Wins" },
+    REQ_GUILD_BGS  = { ES = "Battlegrounds con el Sindicato", EN = "Syndicate Battlegrounds" },
+    REQ_BG_WINS    = { ES = "Victorias en BG con el Sindicato", EN = "Syndicate BG Wins" },
     REQ_TOTAL_BGS  = { ES = "Battlegrounds Totales", EN = "Total Battlegrounds" },
     REQ_TOP2_HEAL  = { ES = "Top 2 Sanación Sala (o #1 Equipo)", EN = "Top 2 Match Healing (or #1 Team)" },
-    REQ_VOUCH      = { ES = "Aval (Vouch) de compañero", EN = "Guildmate Vouch" },
+    REQ_VOUCH      = { ES = "Aval (Vouch) de compañero", EN = "Syndicate Vouch" },
     REQ_REAPER_KILLS = { ES = "Bajas Mundo Abierto (Solo +1.0 / Dúo +0.5)", EN = "Open-World Kills (Solo +1.0 / Duo +0.5)" },
     REQ_REAPER_DUO = { ES = "Bajas en Dúo Mundo Abierto (máx. 2)", EN = "Open-World Duo Kills (max 2)" },
     REQ_SERVICE_CONTRACTS = { ES = "Contratos / Vendettas completados", EN = "Completed Bounties / Vendettas" },
@@ -143,7 +143,7 @@ DS.LOCALES = {
     CLAIM_HUNT    = { ES = "Aceptar Caza (%d/2)", EN = "Claim Hunt (%d/2)" },
     HUNTERS_FULL  = { ES = "Cupo completo (2/2)", EN = "Full (2/2)" },
     PLAN_A_BTN    = { ES = "Plan A: Pedir Capa a Cliente", EN = "Plan A: Request Client Layer" },
-    PLAN_B_BTN    = { ES = "Plan B: Capa Hermandad",       EN = "Plan B: Guild Layer Hop" },
+    PLAN_B_BTN    = { ES = "Plan B: Capa Sindicato",       EN = "Plan B: Syndicate Layer" },
     MARK_VENDETTA = { ES = "+ Marcar Vendetta (%s)",       EN = "+ Mark Vendetta (%s)" },
     UNLIMITED     = { ES = "Ilimitadas",                   EN = "Unlimited" },
     CERT_TITLE    = { ES = "CERTIFICADO DE EJECUCIÓN — CONTRATO CUMPLIDO", EN = "EXECUTION CERTIFICATE — CONTRACT FULFILLED" },
@@ -155,8 +155,8 @@ DS.LOCALES = {
 
     -- Public Portal
     PUBLIC_OATH_QUOTE = {
-        ES = "«Muchos buscan cobijo en una hermandad; pocos sobreviven a la caza. Aquí el rango no se regala: se reclama con acero, sangre y pavor.»",
-        EN = "\"Many seek shelter in a guild; few survive the hunt. Here, rank is never gifted — it is claimed in steel, blood, and dread.\"",
+        ES = "«Muchos buscan cobijo en una hermandad cualquiera; pocos sobreviven al Sindicato. Aquí el rango no se regala: se reclama con acero, sangre y pavor.»",
+        EN = "\"Many seek shelter in an ordinary guild; few survive the Syndicate. Here, rank is never gifted — it is claimed in steel, blood, and dread.\"",
     },
     HIRE_TARGET   = { ES = "Nombre exacto del objetivo (Alianza):", EN = "Exact target name (Alliance):" },
     HIRE_ZONE     = { ES = "Zona aproximada:",                      EN = "Approximate zone:" },
@@ -236,7 +236,7 @@ DS.RANK_RECOGNITION = {
     [1] = {
         epithet = { ES = "Voz del Consejo Supremo", EN = "Voice of the High Council" },
         greeting = {
-            ES = "Saludos, %s. Como Dread Consul sostienes las fasces del Sindicato: diriges operaciones, validas clientes y ejerces justicia en nombre de la hermandad.",
+            ES = "Saludos, %s. Como Dread Consul sostienes las fasces del Sindicato: diriges operaciones, validas clientes y ejecutas nuestra ley.",
             EN = "Greetings, %s. As Dread Consul you bear the Syndicate's authority: directing operations, vetting clients, and enforcing discipline across the ranks.",
         },
         perks = {

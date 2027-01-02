@@ -1100,7 +1100,7 @@ DS.RegisterCallback("ENTERING_WORLD", function()
             DS.Overlays.ShowBanner(
                 DS.T("PORTAL PÚBLICO · <DREAD SYNDICATE>", "PUBLIC PORTAL · <DREAD SYNDICATE>"),
                 DS.T("Contratos PvP y Reclutamiento Abierto", "PvP Bounties & Open Recruitment"),
-                DS.T("Encarga una cabeza o postula a la hermandad.", "Commission a bounty or apply to the guild."),
+                DS.T("Encarga una cabeza o postula al Sindicato.", "Commission a bounty or apply to the Syndicate."),
                 DS.COLORS.GOLD_BRIGHT,
                 DS.T("Postular", "Apply"),
                 function() DS.FireCallback("OPEN_PUBLIC_TAB", "APPLY") end,

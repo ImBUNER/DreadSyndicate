@@ -144,7 +144,7 @@ function DS.Minimap.Init()
                     _G.GameTooltip:AddLine(DS.T("Cola offline pendiente: " .. nOut .. " solicitud(es)", "Offline queue pending: " .. nOut .. " item(s)"), 0.94, 0.78, 0.35)
                 end
                 _G.GameTooltip:AddLine(DS.T("Clic izq.: Contratar / Portal Público", "Left-click: Hire / Public Portal"), 0.85, 0.82, 0.77)
-                _G.GameTooltip:AddLine(DS.T("Clic der.: Postular a la Hermandad", "Right-click: Apply to the Guild"), 0.94, 0.78, 0.35)
+                _G.GameTooltip:AddLine(DS.T("Clic der.: Postular al Sindicato", "Right-click: Apply to the Syndicate"), 0.94, 0.78, 0.35)
             end
             _G.GameTooltip:AddLine(DS.T("Arrastrar: Mover alrededor del minimapa", "Drag: Move around minimap"), 0.54, 0.52, 0.50)
             _G.GameTooltip:Show()

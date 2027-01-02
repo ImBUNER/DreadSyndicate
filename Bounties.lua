@@ -344,12 +344,12 @@ local function AnnounceNewGoldContract(entry, isPublisher)
 
     if isPublisher then
         DS.Print("|cFFF0C759" .. DS.T(
-            "¡Contrato sobre " .. entry.target .. " (" .. gold .. "g) publicado y anunciado en pantalla a toda la hermandad!",
-            "Contract on " .. entry.target .. " (" .. gold .. "g) published and announced on screen to the entire guild!"
+            "¡Contrato sobre " .. entry.target .. " (" .. gold .. "g) publicado y anunciado en pantalla a todo el Sindicato!",
+            "Contract on " .. entry.target .. " (" .. gold .. "g) published and announced on screen to the entire Syndicate!"
         ) .. "|r")
         if DS.Overlays and DS.Overlays.ShowBanner then
             DS.Overlays.ShowBanner(
-                DS.T("CONTRATO PUBLICADO A LA HERMANDAD", "CONTRACT BROADCAST TO GUILD"),
+                DS.T("CONTRATO PUBLICADO AL SINDICATO", "CONTRACT BROADCAST TO SYNDICATE"),
                 string.format("%s  —  %dg", entry.target, gold),
                 DS.T("Todos los miembros conectados acaban de recibir el aviso · ", "All online members just received the alert · ") .. zName,
                 DS.COLORS.GOLD_BRIGHT,
@@ -572,8 +572,8 @@ function DS.Bounties.RequestPlanBLayer(bountyId)
                 ))
             else
                 DS.Print(DS.T(
-                    "Plan B difundido a la hermandad buscando hermano en " .. zName .. ".",
-                    "Plan B broadcast to guild searching for a guildmate in " .. zName .. "."
+                    "Plan B difundido al Sindicato buscando aliado en " .. zName .. ".",
+                    "Plan B broadcast to the Syndicate searching for an ally in " .. zName .. "."
                 ))
             end
             return true, helper

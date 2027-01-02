@@ -476,14 +476,14 @@ function DS.Command._ReceivePortalSubmission(fields, sender, channel)
         local isHire = (app.kind == "HIRE")
         DS.Print(isHire
             and DS.T("Nuevo CONTRATO recibido de " .. sender .. " (" .. (app.target or "") .. " · " .. tostring(app.gold) .. "g) en tu Bandeja.", "New CONTRACT received from " .. sender .. " (" .. (app.target or "") .. " · " .. tostring(app.gold) .. "g) in your Inbox.")
-            or  DS.T("Nueva POSTULACIÓN al clan de " .. sender .. " en tu Bandeja.", "New GUILD APPLICATION from " .. sender .. " in your Inbox."))
+            or  DS.T("Nueva POSTULACIÓN al Sindicato de " .. sender .. " en tu Bandeja.", "New SYNDICATE APPLICATION from " .. sender .. " in your Inbox."))
 
         -- For live single arrivals (WHISPER / GUILD), show immediate on-screen banner with 1-click Open Inbox
         -- (Batch channels MAIL / ACCOUNT / CATCHUP display their own consolidated summary banner)
         if channel ~= "MAIL" and channel ~= "ACCOUNT" and channel ~= "CATCHUP" and DS.Overlays and DS.Overlays.ShowBanner then
             local catText = isHire
                 and DS.T("NUEVO CONTRATO RECIBIDO", "NEW CONTRACT RECEIVED")
-                or  DS.T("NUEVA POSTULACIÓN AL CLAN", "NEW GUILD APPLICATION")
+                or  DS.T("NUEVA POSTULACIÓN AL SINDICATO", "NEW SYNDICATE APPLICATION")
             local meta = (DS.Data and DS.Data.FormatUnitMeta and DS.Data.FormatUnitMeta(app.senderLevel, app.senderClass, app.senderRace)) or ""
             local titleText = sender .. (meta ~= "" and ("  (" .. meta .. ")") or "")
             local branchLbl = (app.service == "HEALER") and DS.T("Sanador", "Healer") or DS.T("Combate", "Combat")
@@ -674,8 +674,8 @@ function DS.Command.BuildWelcomeMailContent(entry)
         or  "Your application to join Dread Syndicate has been accepted."
     lines[#lines + 1] = ""
     lines[#lines + 1] = isES
-        and "Entra a nuestro Discord oficial para hablar y cuadrar hora para invitarte al clan:"
-        or  "Join our official Discord so we can chat and meet in-game for your guild invite:"
+        and "Entra a nuestro Discord oficial para hablar y cuadrar hora para invitarte al Sindicato:"
+        or  "Join our official Discord so we can chat and meet in-game for your Syndicate invite:"
     lines[#lines + 1] = inviteUrl
     lines[#lines + 1] = ""
     lines[#lines + 1] = isES and "¡Te esperamos!" or "See you inside!"
@@ -1023,8 +1023,8 @@ DS.Comm.Register("APP_WELCOME", function(fields, sender)
         pcall(_G.PlaySound, 8959, "Master")
     end
     DS.Print("|cFF4ADE80" .. DS.T(
-        "¡Tu postulación a <Dread Syndicate> ha sido aceptada por " .. officer .. "! Entra a nuestro Discord oficial para coordinar tu invitación al clan.",
-        "Your application to <Dread Syndicate> has been accepted by " .. officer .. "! Join our official Discord to coordinate your guild invite."
+        "¡Tu postulación a <Dread Syndicate> ha sido aceptada por " .. officer .. "! Entra a nuestro Discord oficial para coordinar tu invitación al Sindicato.",
+        "Your application to <Dread Syndicate> has been accepted by " .. officer .. "! Join our official Discord to coordinate your Syndicate invite."
     ) .. "|r")
     if DS.Overlays and DS.Overlays.ShowDiscordModal then
         DS.Overlays.ShowDiscordModal(true, officer, inviteUrl)
@@ -1824,6 +1824,30 @@ local function UpdateMailboxHelperBar()
 end
 
 DS.RegisterCallback("OUTBOX_UPDATED", UpdateMailboxHelperBar)
+
+DS.RegisterCallback("LANG_CHANGED", function()
+    UpdateMailboxHelperBar()
+    if not (_G.MailFrame and _G.MailFrame:IsShown()) or not DS.db then return end
+    local curSubj = ""
+    if _G.SendMailSubjectEditBox and _G.SendMailSubjectEditBox.GetText then
+        local ok, txt = pcall(_G.SendMailSubjectEditBox.GetText, _G.SendMailSubjectEditBox)
+        if ok then curSubj = DS.SafeStr(txt, "") end
+    end
+    if curSubj:sub(1, 12) == "[DS-WELCOME]" and DS.IsCommand() and DS.db.welcomeOutbox and #DS.db.welcomeOutbox > 0 then
+        local targetId = nil
+        for i = 1, #DS.db.welcomeOutbox do
+            if DS.db.welcomeOutbox[i].mailFilled then targetId = DS.db.welcomeOutbox[i].id; break end
+        end
+        DS.Command.FillWelcomeMailFromQueue(targetId)
+    elseif (curSubj:sub(1, 10) == "[DS-APPLY]" or curSubj:sub(1, 9) == "[DS-HIRE]")
+        and not DS.IsMember() and DS.db.outbox and #DS.db.outbox > 0 then
+        local targetId = nil
+        for i = 1, #DS.db.outbox do
+            if DS.db.outbox[i].mailFilled then targetId = DS.db.outbox[i].id; break end
+        end
+        DS.Command.FillMailboxFromOutbox(targetId)
+    end
+end)
 
 local mailFrameEvt = _G.CreateFrame("Frame")
 mailFrameEvt:RegisterEvent("MAIL_SHOW")

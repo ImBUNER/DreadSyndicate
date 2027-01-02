@@ -1562,7 +1562,7 @@ local function RenderCommand(c, track)
     elseif subState.cmdSub == "BROADCAST" then
         local tIn = track(DS.UI.CreateInput(c, 220, 24, DS.T("Título del aviso oficial", "Official broadcast title")))
         tIn:SetPoint("TOPLEFT", 0, y)
-        local bIn = track(DS.UI.CreateInput(c, 290, 24, DS.T("Mensaje para toda la hermandad...", "Message for the guild...")))
+        local bIn = track(DS.UI.CreateInput(c, 290, 24, DS.T("Mensaje para todo el Sindicato...", "Message for the Syndicate...")))
         bIn:SetPoint("LEFT", tIn, "RIGHT", 6, 0)
         local sendB = track(DS.UI.CreateButton(c, DS.L("SEND"), 108, 24, "crimson", function()
             if DS.Command.SendBroadcast("DECREE", tIn:GetText(), bIn:GetText()) then
@@ -2053,8 +2053,8 @@ local function RenderPublicPortal(c, track)
         emb:SetPoint("LEFT", 12, -1)
 
         local hTitle = DS.UI.CreateLabel(hero, DS.T(
-            "|cFFE03540<DREAD SYNDICATE>|r  |cFFF0C759·  HERMANDAD WORLD PVP (HORDA)|r",
-            "|cFFE03540<DREAD SYNDICATE>|r  |cFFF0C759·  HORDE WORLD PVP GUILD|r"
+            "|cFFE03540<DREAD SYNDICATE>|r  |cFFF0C759·  SINDICATO WORLD PVP (HORDA)|r",
+            "|cFFE03540<DREAD SYNDICATE>|r  |cFFF0C759·  HORDE WORLD PVP SYNDICATE|r"
         ), 13, DS.COLORS.BONE, "LEFT")
         hTitle:SetPoint("TOPLEFT", emb, "TOPRIGHT", 12, -4)
 
