@@ -87,7 +87,7 @@ local function PruneEnemyMetaCache(now)
     end
 end
 
-local function CacheEnemyMeta(name, guid, classFile, raceFile, level, isTrivial)
+local function CacheEnemyMeta(name, guid, classFile, raceFile, level, isTrivial, guildName)
     name = DS.NormalizeName(name)
     if name == "" then return nil end
     local now = DS.Now()
@@ -101,6 +101,7 @@ local function CacheEnemyMeta(name, guid, classFile, raceFile, level, isTrivial)
             class = "",
             race = "",
             level = 0,
+            guild = "",
             isTrivial = false,
             updatedAt = now,
         }
@@ -118,6 +119,7 @@ local function CacheEnemyMeta(name, guid, classFile, raceFile, level, isTrivial)
     if classFile and classFile ~= "" then rec.class = classFile end
     if raceFile and raceFile ~= "" then rec.race = raceFile end
     if level and level > 0 then rec.level = level end
+    if guildName and guildName ~= "" then rec.guild = guildName end
     if isTrivial ~= nil then rec.isTrivial = isTrivial and true or false end
     rec.updatedAt = now
     return rec
@@ -155,6 +157,7 @@ function DS.Combat.EnrichEnemyInfo(info)
         if (not info.guid or info.guid == "") and cached.guid and cached.guid ~= "" then info.guid = cached.guid end
         if (not info.class or info.class == "") and cached.class and cached.class ~= "" then info.class = cached.class end
         if (not info.race or info.race == "") and cached.race and cached.race ~= "" then info.race = cached.race end
+        if (not info.guild or info.guild == "") and cached.guild and cached.guild ~= "" then info.guild = cached.guild end
         if ((tonumber(info.level) or 0) <= 0) and (cached.level or 0) > 0 then info.level = cached.level end
         if info.isTrivial == nil and cached.isTrivial then info.isTrivial = true end
     end
@@ -162,7 +165,7 @@ function DS.Combat.EnrichEnemyInfo(info)
 end
 
 -- ============================================================================
--- Environment & Group Helpers
+-- Environment, Stable Anti-Flicker Layer Detection & Group Helpers
 -- ============================================================================
 
 function DS.Combat.IsOpenWorld()
@@ -187,10 +190,94 @@ function DS.Combat.IsInDuel()
     return DS.player.inDuel or (DS.Now() < duelGraceUntil)
 end
 
--- WoW Forever 1.60.1+ hotfix obfuscates ServerID/ZoneUID in Creature/NPC GUIDs,
--- so no addon can read a real shared realm-wide layer number. Kept as no-op to avoid fake numbers.
+-- Stable Anti-Flicker Layer Detector (LayerAnarchy pattern for WoW Forever 16001):
+--   * Strictly accepts ONLY non-player-controlled Creature & Vehicle GUIDs (ignores Pets, Players, GameObjects)
+--   * Requires >= 2 distinct NPCs sharing a server-zone token before initial lock
+--   * Prevents city sub-phase flickering: once settled in a zone, refuses to switch unless a new token
+--     is confirmed by >= 3 distinct NPCs AND the settled layer hasn't been seen for >= 12s (or after UNIT_PHASE)
+local LAYER_GUID_PATTERN = "^(%a+)%-%d+%-(%d+)%-%d+%-(%d+)%-(%d+)%-"
+local LAYER_INITIAL_MIN = 2
+local LAYER_SWITCH_MIN = 3
+local LAYER_SETTLE_HOLD_SEC = 12
+
+local layerState = {
+    mapID = 0,
+    settledToken = "",
+    settledZoneNum = 0,
+    lastConfirmedAt = 0,
+    candidates = {}, -- [token] = { count = N, zoneNum = num, guids = { [guid] = true } }
+}
+
+function DS.Combat.ResetLayerState(keepMap)
+    if not keepMap then layerState.mapID = 0 end
+    layerState.settledToken = ""
+    layerState.settledZoneNum = 0
+    layerState.lastConfirmedAt = 0
+    layerState.candidates = {}
+    DS.player.layerToken = ""
+    DS.player.layerID = nil
+end
+
 function DS.Combat.InspectLayerFromUnit(unit)
-    return nil
+    if not unit or not DS.Combat.IsOpenWorld() then return nil end
+    if not _G.UnitExists or not DS.SafeBool(_G.UnitExists(unit), false) then return nil end
+    if _G.UnitIsPlayer and DS.SafeBool(_G.UnitIsPlayer(unit), false) then return nil end
+    if _G.UnitPlayerControlled and DS.SafeBool(_G.UnitPlayerControlled(unit), false) then return nil end
+    if not _G.UnitGUID then return nil end
+
+    local guid = DS.SafeStr(_G.UnitGUID(unit), "")
+    if guid == "" then return nil end
+    local kind, server, zoneUID = guid:match(LAYER_GUID_PATTERN)
+    if kind ~= "Creature" and kind ~= "Vehicle" then return nil end
+    local zoneNum = tonumber(zoneUID) or 0
+    if zoneNum <= 0 then return nil end
+
+    local curMap = DS.Data.GetCurrentPlayerLocation()
+    if curMap > 0 and layerState.mapID ~= curMap then
+        DS.Combat.ResetLayerState(true)
+        layerState.mapID = curMap
+    end
+
+    local now = DS.Now()
+    local token = tostring(server) .. "-" .. tostring(zoneUID)
+
+    if layerState.settledToken == token then
+        layerState.lastConfirmedAt = now
+        return token
+    end
+
+    local cand = layerState.candidates[token]
+    if not cand then
+        cand = { count = 0, zoneNum = zoneNum, guids = {} }
+        layerState.candidates[token] = cand
+    end
+    if not cand.guids[guid] then
+        cand.guids[guid] = true
+        cand.count = cand.count + 1
+    end
+
+    local shouldAdopt = false
+    if layerState.settledToken == "" then
+        shouldAdopt = (cand.count >= LAYER_INITIAL_MIN)
+    else
+        shouldAdopt = (cand.count >= LAYER_SWITCH_MIN) and ((now - (layerState.lastConfirmedAt or 0)) >= LAYER_SETTLE_HOLD_SEC)
+    end
+
+    if shouldAdopt then
+        layerState.settledToken = token
+        layerState.settledZoneNum = zoneNum
+        layerState.lastConfirmedAt = now
+        layerState.candidates = { [token] = cand }
+        local changed = (DS.player.layerToken ~= token)
+        DS.player.layerToken = token
+        DS.player.layerID = zoneNum
+        if changed then
+            DS.FireCallback("LAYER_UPDATED", token, zoneNum)
+        end
+        return token
+    end
+
+    return layerState.settledToken ~= "" and layerState.settledToken or nil
 end
 
 -- Safely inspect a unit token for enemy player tracking (100% Secret-Value guarded)
@@ -198,7 +285,7 @@ function DS.Combat.InspectUnit(unit, markEngaged)
     if not unit or not DS.Combat.IsOpenWorld() then return nil end
     if not _G.UnitExists or not DS.SafeBool(_G.UnitExists(unit), false) then return nil end
 
-    -- Also grab Layer ID from nearby NPCs
+    -- Also grab settled Layer token from nearby non-pet Creatures/Vehicles
     DS.Combat.InspectLayerFromUnit(unit)
 
     if not _G.UnitIsPlayer or not DS.SafeBool(_G.UnitIsPlayer(unit), false) then return nil end
@@ -222,6 +309,11 @@ function DS.Combat.InspectUnit(unit, markEngaged)
         local _, r = _G.UnitRace(unit)
         raceFile = DS.SafeStr(r, "")
     end
+    local enemyGuild = ""
+    if _G.GetGuildInfo then
+        local okG, gName = pcall(_G.GetGuildInfo, unit)
+        if okG then enemyGuild = DS.Trim(DS.SafeStr(gName, "")) end
+    end
     local level = _G.UnitLevel and DS.SafeNum(_G.UnitLevel(unit), 0) or 0
     if level < 0 then level = 60 end -- Skull/boss-level enemy player
     local isTrivial = _G.UnitIsTrivial and DS.SafeBool(_G.UnitIsTrivial(unit), false) or false
@@ -233,8 +325,8 @@ function DS.Combat.InspectUnit(unit, markEngaged)
     local canEngage = (markEngaged == true) and (unit == "target")
     local isTargetingMe = (_G.UnitIsUnit and DS.SafeBool(_G.UnitIsUnit(unit .. "target", "player"), false)) or false
 
-    -- Always populate persistent in-memory GUID/Name cache so kills/deaths retain class, race & level
-    CacheEnemyMeta(name, guid, classFile, raceFile, level, isTrivial)
+    -- Always populate persistent in-memory GUID/Name cache so kills/deaths retain class, race, level & guild
+    CacheEnemyMeta(name, guid, classFile, raceFile, level, isTrivial, enemyGuild)
 
     local now = DS.Now()
     local info = recentEnemies[name]
@@ -244,6 +336,7 @@ function DS.Combat.InspectUnit(unit, markEngaged)
             guid = guid,
             class = classFile,
             race = raceFile,
+            guild = enemyGuild,
             level = level,
             isTrivial = isTrivial,
             faction = unitFaction,
@@ -259,15 +352,16 @@ function DS.Combat.InspectUnit(unit, markEngaged)
         if guid ~= "" then info.guid = guid end
         if classFile ~= "" then info.class = classFile end
         if raceFile ~= "" then info.race = raceFile end
+        if enemyGuild ~= "" then info.guild = enemyGuild end
         if level > 0 then info.level = level end
         info.isTrivial = isTrivial
         if canEngage then info.engagedAt = now end
         if isTargetingMe then info.targetedMeAt = now end
     end
 
-    -- Spot active bounty/vendetta target automatically (only while alive)
+    -- Spot active bounty/vendetta target OR enemy guild at war automatically (only while alive)
     if not isDead and DS.Bounties and DS.Bounties.OnTargetSpotted then
-        DS.Bounties.OnTargetSpotted(name, classFile, level, raceFile)
+        DS.Bounties.OnTargetSpotted(name, classFile, level, raceFile, enemyGuild)
     end
 
     -- Detect alive -> dead transition ONLY when SOLO (in groups, PARTY_KILL strictly verifies who landed the killing blow)
@@ -433,6 +527,11 @@ function DS.Combat.RecordOpenWorldKill(victimInfo, forcedType, honorConfirmed)
         DS.Bounties.CompleteTarget(bountyMatch.id, DS.player.name, groupMode == "DUO", mapID, x, y)
     end
 
+    -- Tally Enemy Guild War kill if victim belongs to an Alliance guild declared at war
+    if entry.valid and victimInfo.guild and victimInfo.guild ~= "" and DS.Bounties and DS.Bounties.RecordEnemyGuildKill then
+        DS.Bounties.RecordEnemyGuildKill(victimInfo.guild, DS.player.name)
+    end
+
     -- Credit Prospect & Reaper Trials
     if DS.Trials and DS.Trials.OnWorldKill then
         DS.Trials.OnWorldKill(entry)
@@ -466,7 +565,7 @@ function DS.Combat.RecordOpenWorldKill(victimInfo, forcedType, honorConfirmed)
 end
 
 -- ============================================================================
--- Open-World Death Detection -> Ally Slain + Automatic 48h Vendetta
+-- Open-World Death Detection -> C_DeathRecap Exact Killer + Auto 48h Vendetta
 -- ============================================================================
 
 local function FindMostRecentEngagedVictim()
@@ -480,6 +579,134 @@ local function FindMostRecentEngagedVictim()
         end
     end
     return best
+end
+
+local function IsFriendlyOrSelfName(name)
+    if name == "" or DS.IsSamePlayer(name, DS.player.name) then return true end
+    if DS.db and DS.db.members then
+        for mName in pairs(DS.db.members) do
+            if DS.IsSamePlayer(mName, name) then return true end
+        end
+    end
+    local inRaid = _G.IsInRaid and DS.SafeBool(_G.IsInRaid(), false) or false
+    local maxN = inRaid and 40 or 4
+    local prefix = inRaid and "raid" or "party"
+    for i = 1, maxN do
+        local u = prefix .. i
+        if _G.UnitExists and DS.SafeBool(_G.UnitExists(u), false) then
+            local pName = DS.GetUnitFullName(u)
+            if pName ~= "" and DS.IsSamePlayer(pName, name) then return true end
+        end
+    end
+    return false
+end
+
+local function ConfirmRecapSourceIsEnemyPlayer(srcName, srcGuid, explicitIsPlayer)
+    if srcGuid ~= "" then
+        if not srcGuid:match("^Player%-") then return false end
+        local myGuid = _G.UnitGUID and DS.SafeStr(_G.UnitGUID("player"), "") or ""
+        if myGuid ~= "" and srcGuid == myGuid then return false end
+        if IsGroupTeammateGUID(srcGuid) then return false end
+        return true
+    end
+    if explicitIsPlayer == true then return true end
+    if DS.Combat.GetCachedEnemyInfo(srcName) then return true end
+    if recentEnemies[srcName] then return true end
+    for k in pairs(recentEnemies) do
+        if DS.IsSamePlayer(k, srcName) then return true end
+    end
+    if DS.Bounties and DS.Bounties.FindActiveTarget and DS.Bounties.FindActiveTarget(srcName) then
+        return true
+    end
+    local probes = { "target", "mouseover" }
+    for i = 1, 20 do probes[#probes + 1] = "nameplate" .. i end
+    for i = 1, #probes do
+        local u = probes[i]
+        if _G.UnitExists and DS.SafeBool(_G.UnitExists(u), false)
+            and _G.UnitIsPlayer and DS.SafeBool(_G.UnitIsPlayer(u), false)
+            and _G.UnitIsEnemy and DS.SafeBool(_G.UnitIsEnemy("player", u), false) then
+            local uName = DS.GetUnitFullName(u)
+            if uName ~= "" and DS.IsSamePlayer(uName, srcName) then
+                DS.Combat.InspectUnit(u, false)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- Reads WoW Forever 16001 C_DeathRecap.GetRecapEvents() (VoidHonor pattern) to identify the exact
+-- enemy player who landed the killing blow (overkill >= 0) or dealt the most fatal PvP damage,
+-- even when ambushed from stealth without ever targeting the killer.
+function DS.Combat.ReadDeathRecapKiller()
+    if not DS.Combat.IsOpenWorld() or DS.Combat.IsInDuel() then return nil end
+    local api = _G.C_DeathRecap
+    local getFn = (type(api) == "table" and api.GetRecapEvents) or _G.DeathRecap_GetEvents
+    if type(getFn) ~= "function" then return nil end
+
+    local ok, events = pcall(getFn)
+    if not ok or type(events) ~= "table" or #events == 0 then return nil end
+
+    local dmgBySource = {}
+    local metaBySource = {}
+    local killingBlowKey = nil
+
+    for i = 1, #events do
+        local ev = events[i]
+        if type(ev) == "table" then
+            local envType = DS.Trim(DS.SafeStr(ev.environmentalType, ""))
+            local srcRaw = DS.NormalizeName(DS.SafeStr(ev.sourceName, ""))
+            local srcGuid = DS.Trim(DS.SafeStr(ev.sourceGUID, ""))
+            if envType == "" and srcRaw ~= "" and not IsFriendlyOrSelfName(srcRaw)
+                and ConfirmRecapSourceIsEnemyPlayer(srcRaw, srcGuid, DS.SafeBool(ev.isPlayer, false)) then
+                local key = srcRaw:lower()
+                local amt = math.max(0, DS.SafeNum(ev.amount, 0))
+                dmgBySource[key] = (dmgBySource[key] or 0) + amt
+                local spell = DS.Trim(DS.SafeStr(ev.spellName, ""))
+                local rec = metaBySource[key]
+                if not rec then
+                    rec = { name = srcRaw, guid = srcGuid, spell = spell }
+                    metaBySource[key] = rec
+                else
+                    if srcRaw:find(" ", 1, true) then rec.name = srcRaw end
+                    if srcGuid ~= "" then rec.guid = srcGuid end
+                    if spell ~= "" then rec.spell = spell end
+                end
+                local rawOk = ev.overkill
+                if rawOk ~= nil and not DS.IsSecret(rawOk) then
+                    local okNum = tonumber(rawOk)
+                    if okNum and okNum >= 0 then
+                        killingBlowKey = key
+                        if spell ~= "" then rec.killingSpell = spell end
+                    end
+                end
+            end
+        end
+    end
+
+    local chosenKey = killingBlowKey
+    if not chosenKey then
+        local bestDmg = -1
+        for k, totalDmg in pairs(dmgBySource) do
+            if totalDmg > bestDmg then
+                bestDmg = totalDmg
+                chosenKey = k
+            end
+        end
+    end
+    if not chosenKey or not metaBySource[chosenKey] then return nil end
+
+    local m = metaBySource[chosenKey]
+    local info = {
+        name = m.name,
+        guid = m.guid or "",
+        class = "",
+        race = "",
+        level = DS.player.level,
+        killingSpell = m.killingSpell or m.spell or "",
+        fromDeathRecap = true,
+    }
+    return DS.Combat.EnrichEnemyInfo(info)
 end
 
 local function FindMostRecentAttackerForDeath()
@@ -535,6 +762,9 @@ function DS.Combat.RecordOpenWorldDeath(attackerInfo)
         killerClass = attackerInfo.class or "",
         killerRace = attackerInfo.race or "",
         killerLevel = attackerInfo.level or 60,
+        killerGuild = attackerInfo.guild or "",
+        killingSpell = attackerInfo.killingSpell or "",
+        fromDeathRecap = attackerInfo.fromDeathRecap and true or false,
         victim = DS.player.name,
         victimRank = DS.player.rankLvl,
         victimClass = DS.player.class,
@@ -786,12 +1016,26 @@ combatFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 combatFrame:RegisterEvent("DUEL_REQUESTED")
 combatFrame:RegisterEvent("DUEL_INBOUNDS")
 combatFrame:RegisterEvent("DUEL_FINISHED")
+pcall(combatFrame.RegisterEvent, combatFrame, "UNIT_PHASE")
+pcall(combatFrame.RegisterEvent, combatFrame, "ZONE_CHANGED_NEW_AREA")
+pcall(combatFrame.RegisterEvent, combatFrame, "UNIT_FACTION")
+pcall(combatFrame.RegisterEvent, combatFrame, "UNIT_NAME_UPDATE")
 
 combatFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST" then
         if not (_G.UnitIsDeadOrGhost and DS.SafeBool(_G.UnitIsDeadOrGhost("player"), false)) then
             deathLocked = false
         end
+    elseif event == "UNIT_PHASE" then
+        local u = DS.SafeStr(arg1, "")
+        if u == "" or u == "player" then
+            DS.Combat.ResetLayerState(true)
+            DS.Combat.InspectLayerFromUnit("target")
+            DS.Combat.InspectLayerFromUnit("mouseover")
+            for i = 1, 20 do DS.Combat.InspectLayerFromUnit("nameplate" .. i) end
+        end
+    elseif event == "ZONE_CHANGED_NEW_AREA" then
+        DS.Combat.ResetLayerState(false)
     elseif event == "PLAYER_REGEN_DISABLED" then
         inCombat = true
         DS.Combat.InspectUnit("target", (DS.Now() - lastPlayerActionAt) <= 6)
@@ -817,7 +1061,21 @@ combatFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         DS.Combat.InspectUnit("mouseover", false)
     elseif event == "NAME_PLATE_UNIT_ADDED" then
         local unit = DS.SafeStr(arg1, "")
-        if unit ~= "" then DS.Combat.InspectUnit(unit, false) end
+        if unit ~= "" then
+            local info = DS.Combat.InspectUnit(unit, false)
+            if _G.C_Timer and _G.C_Timer.After and (not info or (info.guild or "") == "") then
+                _G.C_Timer.After(0.30, function()
+                    if _G.UnitExists and DS.SafeBool(_G.UnitExists(unit), false) then
+                        DS.Combat.InspectUnit(unit, false)
+                    end
+                end)
+            end
+        end
+    elseif event == "UNIT_FACTION" or event == "UNIT_NAME_UPDATE" then
+        local unit = DS.SafeStr(arg1, "")
+        if unit:sub(1, 9) == "nameplate" then
+            DS.Combat.InspectUnit(unit, false)
+        end
     elseif event == "UNIT_TARGET" then
         local unit = DS.SafeStr(arg1, "")
         if unit ~= "" then
@@ -941,9 +1199,20 @@ combatFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         end
     elseif event == "PLAYER_DEAD" then
         if not DS.Combat.IsOpenWorld() or DS.Combat.IsInDuel() then return end
-        local attacker = FindMostRecentAttackerForDeath()
-        if attacker then
-            DS.Combat.RecordOpenWorldDeath(attacker)
+        local fallbackAttacker = FindMostRecentAttackerForDeath()
+        local recapKiller = DS.Combat.ReadDeathRecapKiller()
+        if recapKiller then
+            DS.Combat.RecordOpenWorldDeath(recapKiller)
+        elseif _G.C_DeathRecap and type(_G.C_DeathRecap.GetRecapEvents) == "function" and _G.C_Timer and _G.C_Timer.After then
+            _G.C_Timer.After(0.85, function()
+                if deathLocked or not DS.Combat.IsOpenWorld() or DS.Combat.IsInDuel() then return end
+                local delayedKiller = DS.Combat.ReadDeathRecapKiller() or fallbackAttacker
+                if delayedKiller then
+                    DS.Combat.RecordOpenWorldDeath(delayedKiller)
+                end
+            end)
+        elseif fallbackAttacker then
+            DS.Combat.RecordOpenWorldDeath(fallbackAttacker)
         end
     end
 end)

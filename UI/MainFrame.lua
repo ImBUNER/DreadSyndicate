@@ -10,12 +10,14 @@ local subState = {
     overviewMode = "PROSPECT", -- PROSPECT or REAPER
     ledgerPage = 1, ledgerFilter = "ALL", ledgerSearch = "",
     bountyPage = 1, bountyFilter = "ALL", bountyHistMode = "ALL", bountyMinGold = "", bountySearch = "",
+    warGuildInput = "", warReasonInput = "",
     bgPage = 1, bgFilter = "ALL", bgSearch = "",
     opsSub = "SQUADS", opsPage = 1,
     mapPage = 1, mapSort = "ZONE", mapSearch = "", mapLegendOpen = false,
     rankPage = 1,
     infamyPage = 1, infamyCat = "ALL",
     cmdSub = "INBOX", cmdPage = 1, inboxFilter = "PENDING", auditFilter = "ALL", gmFolder = "ACTIVE", gmCat = "ALL",
+    recruitDraftES = nil, recruitDraftEN = nil,
     publicTab = "HIRE", clientHistPage = 1,
     showGuide = false,
 }
@@ -424,7 +426,8 @@ end
 
 local function RenderBounties(c, track)
     local y = RenderTabGuide(c, track, "BOUNTIES", 0)
-    if subState.bountyFilter ~= "BOUNTY" and subState.bountyFilter ~= "VENDETTA" and subState.bountyFilter ~= "HISTORY" then
+    if subState.bountyFilter ~= "BOUNTY" and subState.bountyFilter ~= "VENDETTA"
+        and subState.bountyFilter ~= "WAR" and subState.bountyFilter ~= "HISTORY" then
         subState.bountyFilter = "BOUNTY"
     end
 
@@ -432,7 +435,7 @@ local function RenderBounties(c, track)
     if subState.bountyFilter == "BOUNTY" and DS.Bounties and DS.Bounties.MarkAllActiveSeen then
         DS.Bounties.MarkAllActiveSeen()
     end
-    -- Count active contracts, vendettas, and executed history for subtab badges
+    -- Count active contracts, vendettas, enemy guilds at war, and executed history for subtab badges
     local cntBnt, cntVend, cntHist = 0, 0, 0
     for i = 1, #DS.db.bounties do
         local b = DS.db.bounties[i]
@@ -442,33 +445,42 @@ local function RenderBounties(c, track)
             cntHist = cntHist + 1
         end
     end
+    local warGuilds = (DS.Bounties and DS.Bounties.GetEnemyGuilds and DS.Bounties.GetEnemyGuilds()) or {}
+    local cntWar = #warGuilds
 
-    -- Row 1: Dedicated Subtabs — Gold Contracts, Open-Season Vendettas (48h), and Completed History
+    -- Row 1: Dedicated Subtabs — Gold Contracts, Vendettas (48h), Blood War Guilds, and History
     local tabB = track(DS.UI.CreateButton(c,
-        DS.T("Contratos Oro (" .. cntBnt .. ")", "Gold Contracts (" .. cntBnt .. ")"),
-        156, 26, subState.bountyFilter == "BOUNTY" and "gold" or "ghost", function()
+        DS.T("Contratos (" .. cntBnt .. ")", "Contracts (" .. cntBnt .. ")"),
+        124, 26, subState.bountyFilter == "BOUNTY" and "gold" or "ghost", function()
             subState.bountyFilter = "BOUNTY"; subState.bountyPage = 1; DS.MainFrame.Refresh()
         end))
     tabB:SetPoint("TOPLEFT", 0, y)
 
     local tabV = track(DS.UI.CreateButton(c,
         "Vendettas (" .. cntVend .. ")",
-        130, 26, subState.bountyFilter == "VENDETTA" and "crimson" or "ghost", function()
+        116, 26, subState.bountyFilter == "VENDETTA" and "crimson" or "ghost", function()
             subState.bountyFilter = "VENDETTA"; subState.bountyPage = 1; DS.MainFrame.Refresh()
         end))
     tabV:SetPoint("LEFT", tabB, "RIGHT", 6, 0)
 
+    local tabW = track(DS.UI.CreateButton(c,
+        DS.T("Guerra (" .. cntWar .. ")", "Blood War (" .. cntWar .. ")"),
+        112, 26, subState.bountyFilter == "WAR" and "crimson" or "ghost", function()
+            subState.bountyFilter = "WAR"; subState.bountyPage = 1; DS.MainFrame.Refresh()
+        end))
+    tabW:SetPoint("LEFT", tabV, "RIGHT", 6, 0)
+
     local tabH = track(DS.UI.CreateButton(c,
         DS.T("Historial (" .. cntHist .. ")", "History (" .. cntHist .. ")"),
-        122, 26, subState.bountyFilter == "HISTORY" and "gold" or "ghost", function()
+        112, 26, subState.bountyFilter == "HISTORY" and "gold" or "ghost", function()
             subState.bountyFilter = "HISTORY"; subState.bountyPage = 1; DS.MainFrame.Refresh()
         end))
-    tabH:SetPoint("LEFT", tabV, "RIGHT", 6, 0)
+    tabH:SetPoint("LEFT", tabW, "RIGHT", 6, 0)
 
     -- Manual Weekly Vendetta Quick Button (uses full First+Surname, enemy players only)
     local quota, rem = DS.Bounties.GetWeeklyVendettaInfo()
     local qText = (quota == nil) and "∞" or (rem .. "/" .. quota)
-    local vBtn = track(DS.UI.CreateButton(c, "+ Vendetta (" .. qText .. ")", 136, 26, "gold", function()
+    local vBtn = track(DS.UI.CreateButton(c, "+ Vendetta (" .. qText .. ")", 132, 26, "gold", function()
         local isPlayer = _G.UnitExists and _G.UnitIsPlayer and DS.SafeBool(_G.UnitIsPlayer("target"), false)
         local isEnemy = _G.UnitIsEnemy and DS.SafeBool(_G.UnitIsEnemy("player", "target"), false)
         local target = (isPlayer and isEnemy) and DS.GetUnitFullName("target") or ""
@@ -513,7 +525,113 @@ local function RenderBounties(c, track)
     y = y - 34
 
     -- ========================================================================
-    -- Subtab 3: Guild Contract History, Analytics & Payment Control
+    -- Subtab: Blood War Against Entire Alliance Guilds (Guild-Wide KOS)
+    -- ========================================================================
+    if subState.bountyFilter == "WAR" then
+        if DS.IsCommand() then
+            local gIn = track(DS.UI.CreateInput(c, 186, 24, DS.T("Hermandad Alianza...", "Alliance guild...")))
+            gIn:SetPoint("TOPLEFT", 0, y)
+            gIn:SetText(subState.warGuildInput or "")
+            gIn._onChange = function(t) subState.warGuildInput = t end
+
+            local rIn = track(DS.UI.CreateInput(c, 214, 24, DS.T("Motivo de guerra (opcional)...", "Casus belli (optional)...")))
+            rIn:SetPoint("LEFT", gIn, "RIGHT", 6, 0)
+            rIn:SetText(subState.warReasonInput or "")
+            rIn._onChange = function(t) subState.warReasonInput = t end
+
+            local addWarBtn = track(DS.UI.CreateButton(c, DS.T("Declarar Guerra", "Declare War"), 118, 24, "crimson", function()
+                local gText = DS.Trim(gIn:GetText() or "")
+                local rText = DS.Trim(rIn:GetText() or "")
+                if gText == "" then
+                    DS.Print(DS.T("Escribe el nombre de la hermandad enemiga o usa '+ Target'.", "Enter the enemy guild name or click '+ Target'."))
+                    return
+                end
+                local entry = DS.Bounties.AddEnemyGuild(gText, rText)
+                if entry then
+                    subState.warGuildInput = ""
+                    subState.warReasonInput = ""
+                    DS.MainFrame.Refresh()
+                end
+            end))
+            addWarBtn:SetPoint("LEFT", rIn, "RIGHT", 6, 0)
+
+            local tgtWarBtn = track(DS.UI.CreateButton(c, DS.T("+ Target", "+ Target"), 96, 24, "gold", function()
+                local rText = DS.Trim(rIn:GetText() or "")
+                local entry, err = DS.Bounties.AddEnemyGuildFromTarget(rText)
+                if entry then
+                    subState.warGuildInput = ""
+                    subState.warReasonInput = ""
+                    DS.MainFrame.Refresh()
+                elseif err == "NO_GUILD" then
+                    DS.Print(DS.T("El jugador enemigo en target no pertenece a ninguna hermandad.", "Your enemy target does not belong to any guild."))
+                else
+                    DS.Print(DS.T("Selecciona un jugador enemigo (Alianza) con hermandad en target.", "Target an enemy (Alliance) player who is in a guild."))
+                end
+            end))
+            tgtWarBtn:SetPoint("TOPRIGHT", 0, y)
+            y = y - 32
+        else
+            local warInfo = track(DS.UI.CreateLabel(c,
+                DS.T("Hermandades Alianza en Guerra de Sangre: alerta de radar, icono 2D en placa de vida y marca en tooltip.",
+                     "Alliance Guilds under Blood War: automatic proximity alert, 2D nameplate badge, and tooltip mark."),
+                10, DS.COLORS.GOLD, "LEFT"))
+            warInfo:SetPoint("TOPLEFT", 2, y - 4)
+            y = y - 24
+        end
+
+        local pageItems, curP, totP = DS.UI.Paginate(warGuilds, subState.bountyPage, 4)
+        subState.bountyPage = curP
+        if #pageItems == 0 then
+            local empty = track(DS.UI.CreateLabel(c,
+                DS.T("No hay hermandades enemigas declaradas en Guerra de Sangre actualmente.",
+                     "No enemy Alliance guilds are currently under Blood War."),
+                12, DS.COLORS.STEEL_DIM, "CENTER"))
+            empty:SetPoint("CENTER", 0, -10)
+        else
+            for idx = 1, #pageItems do
+                local g = pageItems[idx]
+                local card = track(DS.UI.CreateCard(c, 632, 64, DS.COLORS.CRIMSON_BRIGHT))
+                card:SetPoint("TOPLEFT", 0, y)
+
+                local line1 = DS.UI.CreateLabel(card,
+                    string.format("|cFFE03540[%s]|r  |cFFF0C759<%s>|r   ·   |cFFD8D2C5%s %d   ·   %s %d|r",
+                        DS.T("GUERRA DE SANGRE", "BLOOD WAR"),
+                        g.guild or "Alliance",
+                        DS.T("Bajas:", "Kills:"), tonumber(g.kills) or 0,
+                        DS.T("Avistados:", "Sightings:"), tonumber(g.sightings) or 0),
+                    11, DS.COLORS.BONE, "LEFT")
+                line1:SetPoint("TOPLEFT", 10, -9)
+
+                local refTs = ((tonumber(g.lastSeenAt) or 0) > 0) and g.lastSeenAt or g.ts
+                if refTs and refTs > 0 then
+                    local ago = DS.UI.CreateLabel(card, DS.FormatTimeAgo(refTs), 10, DS.COLORS.STEEL_DIM, "RIGHT")
+                    ago:SetPoint("TOPRIGHT", DS.IsCommand() and -94 or -10, -10)
+                end
+
+                if DS.IsCommand() then
+                    local endBtn = DS.UI.CreateButton(card, DS.T("Fin Guerra", "End War"), 78, 20, "ghost", function()
+                        DS.Bounties.RemoveEnemyGuild(g.guild)
+                    end)
+                    endBtn:SetPoint("TOPRIGHT", -8, -8)
+                end
+
+                local reasonTxt = (g.reason and g.reason ~= "") and g.reason
+                    or DS.T("Caza a la vista decretada por el Mando del Sindicato", "Kill-on-sight decreed by Syndicate Command")
+                local zonePart = (g.lastZone and g.lastZone ~= "") and ("  ·  " .. g.lastZone) or ""
+                local byPart = (g.addedBy and g.addedBy ~= "") and ("  ·  " .. DS.T("Mando: ", "By: ") .. g.addedBy) or ""
+                local line2 = DS.UI.CreateLabel(card, reasonTxt .. byPart .. zonePart, 10, DS.COLORS.STEEL_DIM, "LEFT")
+                line2:SetWidth(608)
+                line2:SetPoint("TOPLEFT", 10, -35)
+
+                y = y - 70
+            end
+        end
+        AddPaginator(c, track, curP, totP, function(p) subState.bountyPage = p; DS.MainFrame.Refresh() end)
+        return
+    end
+
+    -- ========================================================================
+    -- Subtab 3: Guild Contract History, Analytics, Payment & 30% Tithe Control
     -- ========================================================================
     if subState.bountyFilter == "HISTORY" then
         local hModes = {
@@ -563,6 +681,8 @@ local function RenderBounties(c, track)
             local empty = track(DS.UI.CreateLabel(c, DS.T("Aún no hay contratos completados con estos filtros.", "No completed contracts matching these filters yet."), 12, DS.COLORS.STEEL_DIM, "CENTER"))
             empty:SetPoint("CENTER", 0, -20)
         else
+            local canVerifyTithe = (DS.Command and DS.Command.IsTreasurerOrCommand and DS.Command.IsTreasurerOrCommand()) or DS.IsCommand()
+            local mailOpen = (_G.MailFrame and _G.MailFrame.IsShown and _G.MailFrame:IsShown()) and true or false
             for idx = 1, #pageItems do
                 local b = pageItems[idx]
                 local isBnt = (b.kind == "BOUNTY")
@@ -576,8 +696,21 @@ local function RenderBounties(c, track)
                 local durTxt = (dur > 0) and ("  |cFF8E8A84·  " .. DS.T("Tardó ", "Took ") .. DS.FormatDuration(dur) .. "|r") or ""
                 local payPill = isBnt and FormatPaymentPill(b.paymentStatus or "PENDING", b.gold) or ""
 
+                local tG = isBnt and tonumber(b.treasuryGold) or 0
+                local tStat = b.titheStatus or ((tG and tG > 0) and "PENDING" or "NA")
+                local tithePill = ""
+                if isBnt and (tG or 0) > 0 and tStat ~= "NA" then
+                    if tStat == "VERIFIED" then
+                        tithePill = "  |cFF4ADE80[" .. DS.T("Diezmo OK", "Tithe OK") .. "]|r"
+                    elseif tStat == "SENT" then
+                        tithePill = "  |cFF60A5FA[" .. DS.T("Diezmo Enviado", "Tithe Sent") .. "]|r"
+                    else
+                        tithePill = "  |cFFF0C759[" .. DS.T("Diezmo ", "Tithe ") .. tostring(tG) .. "g]|r"
+                    end
+                end
+
                 local line1 = DS.UI.CreateLabel(card,
-                    string.format("%s  |c%s%s|r%s%s", tag, DS.Data.GetClassHex(b.targetClass), b.target or "", durTxt, payPill),
+                    string.format("%s  |c%s%s|r%s%s%s", tag, DS.Data.GetClassHex(b.targetClass), b.target or "", durTxt, payPill, tithePill),
                     11, DS.COLORS.BONE, "LEFT")
                 line1:SetPoint("TOPLEFT", 10, -8)
 
@@ -596,7 +729,6 @@ local function RenderBounties(c, track)
                 local splitTxt = ""
                 if isBnt and (b.gold or 0) > 0 then
                     local hG = tonumber(b.hunterGold)
-                    local tG = tonumber(b.treasuryGold)
                     if not hG then hG, tG = DS.Bounties.GetSplit(b.gold, DS.player.rankLvl) end
                     splitTxt = string.format("  ·  |cFFC49B3E%dg / %dg|r", hG, tG or 0)
                 end
@@ -606,25 +738,49 @@ local function RenderBounties(c, track)
                         DS.T("Cliente", "Client"), b.client or "—",
                         zName, splitTxt),
                     10, DS.COLORS.STEEL_DIM, "LEFT")
+                line2:SetWidth(386)
                 line2:SetPoint("TOPLEFT", 10, -34)
 
-                -- Command-only 1-click Payment Control on executed Gold Contracts
+                -- Command-only 1-click Payment Control + Syndicate Treasury Tithe Verification
+                local leftAnchorBtn = nil
                 if DS.IsCommand() and isBnt and (b.gold or 0) > 0 then
                     local pStat = b.paymentStatus or "PENDING"
                     if pStat == "PENDING" then
-                        local unpBtn = DS.UI.CreateButton(card, DS.T("Impago", "Unpaid"), 64, 20, "crimson", function()
+                        local unpBtn = DS.UI.CreateButton(card, DS.T("Impago", "Unpaid"), 62, 20, "crimson", function()
                             DS.Bounties.SetPaymentStatus(b.id, "UNPAID")
                         end)
                         unpBtn:SetPoint("BOTTOMRIGHT", -8, 8)
-                        local paidBtn = DS.UI.CreateButton(card, DS.T("Pagado", "Paid"), 64, 20, "gold", function()
+                        local paidBtn = DS.UI.CreateButton(card, DS.T("Pagado", "Paid"), 62, 20, "gold", function()
                             DS.Bounties.SetPaymentStatus(b.id, "PAID")
                         end)
-                        paidBtn:SetPoint("RIGHT", unpBtn, "LEFT", -6, 0)
+                        paidBtn:SetPoint("RIGHT", unpBtn, "LEFT", -5, 0)
+                        leftAnchorBtn = paidBtn
                     else
-                        local revBtn = DS.UI.CreateButton(card, DS.T("Pendiente", "Set Pending"), 84, 20, "ghost", function()
+                        local revBtn = DS.UI.CreateButton(card, DS.T("Pendiente", "Set Pending"), 80, 20, "ghost", function()
                             DS.Bounties.SetPaymentStatus(b.id, "PENDING")
                         end)
                         revBtn:SetPoint("BOTTOMRIGHT", -8, 8)
+                        leftAnchorBtn = revBtn
+                    end
+                end
+
+                if isBnt and (tG or 0) > 0 and tStat ~= "NA" then
+                    if canVerifyTithe and tStat ~= "VERIFIED" then
+                        local vTitheBtn = DS.UI.CreateButton(card, DS.T("Diezmo OK", "Tithe OK"), 72, 20, "gold", function()
+                            DS.Bounties.SetTitheStatus(b.id, "VERIFIED", "MANUAL", DS.player.name)
+                        end)
+                        if leftAnchorBtn then
+                            vTitheBtn:SetPoint("RIGHT", leftAnchorBtn, "LEFT", -5, 0)
+                        else
+                            vTitheBtn:SetPoint("BOTTOMRIGHT", -8, 8)
+                        end
+                    elseif not canVerifyTithe and mailOpen and tStat == "PENDING"
+                        and DS.IsSamePlayer(b.executedBy or "", DS.player.name)
+                        and DS.Command and DS.Command.FillTreasuryTitheMail then
+                        local sendTitheBtn = DS.UI.CreateButton(card, DS.T("Enviar Diezmo", "Send Tithe"), 92, 20, "gold", function()
+                            DS.Command.FillTreasuryTitheMail(b.id)
+                        end)
+                        sendTitheBtn:SetPoint("BOTTOMRIGHT", -8, 8)
                     end
                 end
                 y = y - 70
@@ -634,7 +790,7 @@ local function RenderBounties(c, track)
         return
     end
 
-    -- Row 2: Search + (Min Gold only on Contracts | Open-Season Note on Vendettas)
+    -- Row 2: Search + (Min Gold & Trophy Screenshot toggle on Contracts | Open-Season Note on Vendettas)
     local isVend = (subState.bountyFilter == "VENDETTA")
     local search = track(DS.UI.CreateInput(c, 190, 24, DS.L("SEARCH")))
     search:SetPoint("TOPLEFT", 0, y)
@@ -650,6 +806,28 @@ local function RenderBounties(c, track)
         minIn:SetText(subState.bountyMinGold)
         minIn._onChange = function(t) subState.bountyMinGold = t end
         minIn._onSubmit = function(t) subState.bountyMinGold = t; subState.bountyPage = 1; DS.MainFrame.Refresh() end
+
+        local shotOn = (DS.db.config.autoContractScreenshot ~= false)
+        local shotBtn = track(DS.UI.CreateButton(c,
+            DS.T("Foto Trofeo: ", "Trophy Shot: ") .. (shotOn and "ON" or "OFF"),
+            142, 24, shotOn and "gold" or "ghost", function()
+                DS.db.config.autoContractScreenshot = not shotOn
+                DS.MainFrame.Refresh()
+            end))
+        shotBtn:SetPoint("TOPRIGHT", 0, y)
+        shotBtn:SetScript("OnEnter", function(self)
+            if not _G.GameTooltip then return end
+            _G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+            _G.GameTooltip:SetText(DS.T("Captura de Pantalla Automática de Contrato", "Automatic Contract Trophy Screenshot"), 0.94, 0.78, 0.35)
+            _G.GameTooltip:AddLine(DS.T(
+                "Guarda automáticamente una foto (Screenshot) 0.65s después de ejecutar un Contrato en oro como prueba del cobro (/ds shots).",
+                "Automatically saves a game Screenshot 0.65s after executing a Gold Contract as proof of kill (/ds shots)."
+            ), 0.85, 0.82, 0.77, true)
+            _G.GameTooltip:Show()
+        end)
+        shotBtn:SetScript("OnLeave", function()
+            if _G.GameTooltip then _G.GameTooltip:Hide() end
+        end)
     else
         local infoTxt = track(DS.UI.CreateLabel(c,
             DS.T("Caza abierta (sin aceptar): quien le mate recibe aviso y +25 pts automáticos.",
@@ -988,24 +1166,46 @@ end
 local function RenderMap(c, track)
     local y = RenderTabGuide(c, track, "MAP", 0)
 
-    local search = track(DS.UI.CreateInput(c, 190, 24, DS.L("SEARCH")))
+    local search = track(DS.UI.CreateInput(c, 164, 24, DS.L("SEARCH")))
     search:SetPoint("TOPLEFT", 0, y)
     search:SetText(subState.mapSearch)
     search._onChange = function(t) subState.mapSearch = t end
     search._onSubmit = function(t) subState.mapSearch = t; subState.mapPage = 1; DS.MainFrame.Refresh() end
 
-    local sZone = track(DS.UI.CreateButton(c, DS.T("Por Zona", "By Zone"), 86, 24, subState.mapSort == "ZONE" and "crimson" or "ghost", function()
+    local sZone = track(DS.UI.CreateButton(c, DS.T("Por Zona", "By Zone"), 82, 24, subState.mapSort == "ZONE" and "crimson" or "ghost", function()
         subState.mapSort = "ZONE"; DS.MainFrame.Refresh()
     end))
-    sZone:SetPoint("LEFT", search, "RIGHT", 8, 0)
+    sZone:SetPoint("LEFT", search, "RIGHT", 6, 0)
 
-    local sRank = track(DS.UI.CreateButton(c, DS.T("Por Rango", "By Rank"), 86, 24, subState.mapSort == "RANK" and "crimson" or "ghost", function()
+    local sRank = track(DS.UI.CreateButton(c, DS.T("Por Rango", "By Rank"), 82, 24, subState.mapSort == "RANK" and "crimson" or "ghost", function()
         subState.mapSort = "RANK"; DS.MainFrame.Refresh()
     end))
     sRank:SetPoint("LEFT", sZone, "RIGHT", 6, 0)
 
-    local legBtn = track(DS.UI.CreateButton(c, subState.mapLegendOpen and DS.T("Ocultar Pines [-]", "Hide Pins [-]") or DS.T("Pines por Rango [+]", "Rank Pins [+]"),
-        136, 24, "ghost", function()
+    local hostOn = (DS.db and DS.db.config and DS.db.config.autoHostLayerHop == true) or false
+    local hopHostBtn = track(DS.UI.CreateButton(c,
+        DS.T("Auto-Capa: ", "Auto-Host: ") .. (hostOn and "ON" or "OFF"),
+        146, 24, hostOn and "gold" or "ghost", function()
+            DS.db.config.autoHostLayerHop = not hostOn
+            DS.MainFrame.Refresh()
+        end))
+    hopHostBtn:SetPoint("LEFT", sRank, "RIGHT", 6, 0)
+    hopHostBtn:SetScript("OnEnter", function(self)
+        if not _G.GameTooltip then return end
+        _G.GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        _G.GameTooltip:SetText(DS.T("Anfitrión de Capas del Sindicato", "Syndicate Layer Host"), 0.94, 0.78, 0.35)
+        _G.GameTooltip:AddLine(DS.T(
+            "OFF (por defecto): muestra aviso de 1 clic cuando un compañero pide saltar a tu capa.\nON: invita automáticamente si estás libre en mundo abierto (/ds hop).",
+            "OFF (default): shows a 1-click prompt when a guildmate requests a layer hop.\nON: auto-invites them if you are free in the open world (/ds hop)."
+        ), 0.85, 0.82, 0.77, true)
+        _G.GameTooltip:Show()
+    end)
+    hopHostBtn:SetScript("OnLeave", function()
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
+    end)
+
+    local legBtn = track(DS.UI.CreateButton(c, subState.mapLegendOpen and DS.T("Ocultar [-]", "Hide [-]") or DS.T("Pines Rango [+]", "Rank Pins [+]"),
+        132, 24, "ghost", function()
             subState.mapLegendOpen = not subState.mapLegendOpen; DS.MainFrame.Refresh()
         end))
     legBtn:SetPoint("TOPRIGHT", 0, y)
@@ -1065,13 +1265,18 @@ local function RenderMap(c, track)
         local clsName = DS.Data.GetClassName(m.class)
         local isInstanced = (m.instanceType and m.instanceType ~= "" and m.instanceType ~= "none")
         local canFocusMap = (not isInstanced) and ((m.mapID or 0) > 0)
+        local layerCmp, layerLetter = "UNKNOWN", ""
+        if canFocusMap and DS.Map and DS.Map.CompareWithMyLayer then
+            layerCmp, layerLetter = DS.Map.CompareWithMyLayer(m)
+        end
+
         local card = track(DS.UI.CreateCard(c, 310, 70, m.inCombat and DS.COLORS.CRIMSON_BRIGHT or DS.COLORS.BORDER))
         card:SetPoint("TOPLEFT", col * 322, y - row * 76)
 
         local isSelf = DS.IsSamePlayer(m.name, DS.player.name)
         local rIcon = DS.GetRankIconMarkup(m.rankLvl, 14)
         local nLbl = DS.UI.CreateLabel(card, string.format("%s  |c%s%s|r", rIcon, clsHex, m.name), 11, DS.COLORS.BONE, "LEFT")
-        nLbl:SetWidth((canFocusMap and not isSelf) and 178 or 214)
+        nLbl:SetWidth((canFocusMap and not isSelf) and 176 or 214)
         nLbl:SetPoint("TOPLEFT", 10, -9)
 
         if canFocusMap then
@@ -1080,8 +1285,12 @@ local function RenderMap(c, track)
             end)
             mBtn:SetPoint("TOPRIGHT", -8, -8)
             if not isSelf then
-                local jBtn = DS.UI.CreateButton(card, DS.T("Unirme", "Join"), 52, 20, "crimson", function()
-                    DS.Map.RequestJoinMember(m.name, "RADAR")
+                local isDiffLayer = (layerCmp == "DIFF")
+                local btnLabel = isDiffLayer and DS.T("Saltar", "Hop") or DS.T("Unirme", "Join")
+                local btnStyle = isDiffLayer and "gold" or "crimson"
+                local reqReason = isDiffLayer and "HOP" or "RADAR"
+                local jBtn = DS.UI.CreateButton(card, btnLabel, 54, 20, btnStyle, function()
+                    DS.Map.RequestJoinMember(m.name, reqReason)
                 end)
                 jBtn:SetPoint("RIGHT", mBtn, "LEFT", -4, 0)
             end
@@ -1100,7 +1309,17 @@ local function RenderMap(c, track)
         local hasCoords = canFocusMap and (((m.x or 0) > 0) or ((m.y or 0) > 0))
         local coordStr = hasCoords and string.format(" (%.1f, %.1f)", m.x or 0, m.y or 0) or ""
         local zoneDisplay = DS.Data.GetZoneName(m.mapID, m.zoneText)
-        local zLbl = DS.UI.CreateLabel(card, zoneDisplay .. coordStr, 10, DS.COLORS.STEEL_DIM, "LEFT")
+        local layerTag = ""
+        if canFocusMap then
+            if layerCmp == "SAME" then
+                layerTag = "  ·  |cFF4ADE80[" .. DS.T("Misma Capa", "Same Layer") .. (layerLetter ~= "" and (" · " .. layerLetter) or "") .. "]|r"
+            elseif layerCmp == "DIFF" then
+                layerTag = "  ·  |cFFF0C759[" .. DS.T("Otra Capa", "Other Layer") .. (layerLetter ~= "" and (" · " .. layerLetter) or "") .. "]|r"
+            elseif layerLetter ~= "" then
+                layerTag = "  ·  |cFF8E8A84[" .. DS.T("Capa ", "Layer ") .. layerLetter .. "]|r"
+            end
+        end
+        local zLbl = DS.UI.CreateLabel(card, zoneDisplay .. coordStr .. layerTag, 10, DS.COLORS.STEEL_DIM, "LEFT")
         zLbl:SetWidth(290)
         zLbl:SetPoint("BOTTOMLEFT", 10, 9)
     end
@@ -1237,12 +1456,13 @@ local function RenderCommand(c, track)
     local gmTabLbl = DS.L("CMD_GM_VAULT") .. ((sum.unreadGM or 0) > 0 and (" |cFFF0C759(" .. sum.unreadGM .. ")|r") or "")
 
     local subs = {
-        { id = "INBOX",     lbl = inboxTabLbl,           w = 184 },
-        { id = "AUDIT",     lbl = DS.L("CMD_AUDIT"),     w = 144 },
-        { id = "BROADCAST", lbl = DS.L("CMD_BROADCAST"), w = 108 },
+        { id = "INBOX",     lbl = inboxTabLbl,                        w = 152 },
+        { id = "AUDIT",     lbl = DS.L("CMD_AUDIT"),                  w = 114 },
+        { id = "BROADCAST", lbl = DS.L("CMD_BROADCAST"),              w = 104 },
+        { id = "RECRUIT",   lbl = DS.T("Reclutar", "Recruit"),        w = 110 },
     }
     if DS.IsGM() then
-        subs[#subs + 1] = { id = "GM_VAULT", lbl = gmTabLbl, w = 132 }
+        subs[#subs + 1] = { id = "GM_VAULT", lbl = gmTabLbl, w = 124 }
     end
 
     local sx = 0
@@ -1259,15 +1479,23 @@ local function RenderCommand(c, track)
     y = y - 32
 
     if subState.cmdSub == "INBOX" then
-        -- Official Mail Treasurer Config (Indulgencio Diezmos)
+        -- Official Mail Treasurer Config (Indulgencio Diezmos) + 30% Syndicate Treasury Summary
         local tBox = track(DS.UI.CreateCard(c, 632, 30, DS.COLORS.GOLD))
         tBox:SetPoint("TOPLEFT", 0, y)
-        local tLbl = DS.UI.CreateLabel(tBox, DS.T("Tesorero Oficial (Correo): ", "Official Mail Treasurer: ") .. (DS.db.config.treasurer or "Indulgencio Diezmos"), 11, DS.COLORS.GOLD_BRIGHT, "LEFT")
+        local tSum = (DS.Bounties and DS.Bounties.GetTreasurySummary and DS.Bounties.GetTreasurySummary())
+            or { verifiedGold = 0, pendingGold = 0, sentGold = 0 }
+        local dueTithe = (tonumber(tSum.pendingGold) or 0) + (tonumber(tSum.sentGold) or 0)
+        local titheSummaryTxt = string.format("   |cFF4ADE80·  %s: %dg|r  |cFFF0C759·  %s: %dg|r",
+            DS.T("Diezmos OK", "Tithes OK"), tonumber(tSum.verifiedGold) or 0, DS.T("Pend", "Due"), dueTithe)
+        local tLbl = DS.UI.CreateLabel(tBox,
+            DS.T("Tesorero: ", "Treasurer: ") .. (DS.db.config.treasurer or "Indulgencio Diezmos") .. titheSummaryTxt,
+            11, DS.COLORS.GOLD_BRIGHT, "LEFT")
+        tLbl:SetWidth(DS.IsGM() and 386 or 610)
         tLbl:SetPoint("LEFT", 10, 0)
         if DS.IsGM() then
-            local tIn = DS.UI.CreateInput(tBox, 160, 20, DS.db.config.treasurer)
-            tIn:SetPoint("RIGHT", -76, 0)
-            local sv = DS.UI.CreateButton(tBox, DS.T("Guardar", "Save"), 64, 20, "gold", function()
+            local tIn = DS.UI.CreateInput(tBox, 152, 20, DS.db.config.treasurer)
+            tIn:SetPoint("RIGHT", -74, 0)
+            local sv = DS.UI.CreateButton(tBox, DS.T("Guardar", "Save"), 62, 20, "gold", function()
                 if tIn:GetText() ~= "" then DS.Command.SetTreasurer(tIn:GetText()) end
             end)
             sv:SetPoint("RIGHT", -6, 0)
@@ -1591,6 +1819,198 @@ local function RenderCommand(c, track)
             y = y - 80
         end
         AddPaginator(c, track, curP, totP, function(p) subState.cmdPage = p; DS.MainFrame.Refresh() end)
+
+    elseif subState.cmdSub == "RECRUIT" then
+        local cfg = DS.db.config
+        local curChan = (cfg.recruitChannel or "TRADE"):upper()
+        local curLang = (cfg.recruitLang or DS.GetLang()):upper()
+        local cdMin = math.max(10, math.min(60, tonumber(cfg.recruitCooldownMin) or 15))
+        local remSec, lastOfficer, lastChan = 0, "", ""
+        if DS.Command and DS.Command.GetRecruitCooldownStatus then
+            remSec, lastOfficer, lastChan = DS.Command.GetRecruitCooldownStatus(curChan)
+        end
+        local detId, detName = 0, ""
+        if DS.Command and DS.Command.FindPublicChannelNumber then
+            detId, detName = DS.Command.FindPublicChannelNumber(curChan)
+        end
+
+        -- Status Banner Card: Live Shared Syndicate Cooldown & Channel Detection
+        local stBorder = (remSec > 0) and DS.COLORS.GOLD or ((detId > 0) and DS.COLORS.GREEN or DS.COLORS.BORDER)
+        local stCard = track(DS.UI.CreateCard(c, 632, 60, stBorder))
+        stCard:SetPoint("TOPLEFT", 0, y)
+
+        local stHead, stCol
+        if remSec > 0 then
+            stCol = DS.COLORS.GOLD_BRIGHT
+            stHead = DS.T(
+                "Enfriamiento compartido activo: " .. DS.FormatDuration(remSec) .. " (publicado por " .. (lastOfficer ~= "" and lastOfficer or "Oficial") .. (lastChan ~= "" and (" en " .. lastChan) or "") .. ")",
+                "Shared officer cooldown active: " .. DS.FormatDuration(remSec) .. " (posted by " .. (lastOfficer ~= "" and lastOfficer or "Officer") .. (lastChan ~= "" and (" in " .. lastChan) or "") .. ")"
+            )
+        elseif detId > 0 then
+            stCol = DS.COLORS.GREEN
+            stHead = DS.T(
+                "Listo para publicar en [" .. tostring(detId) .. ". " .. (detName ~= "" and detName or curChan) .. "] — Sin anuncios recientes del Sindicato",
+                "Ready to post in [" .. tostring(detId) .. ". " .. (detName ~= "" and detName or curChan) .. "] — No recent Syndicate posts"
+            )
+        else
+            stCol = DS.COLORS.STEEL_DIM
+            stHead = DS.T(
+                "Canal público (" .. (curChan == "TRADE" and "Comercio" or "General") .. ") no activo aquí — entra en ciudad (p. ej. Orgrimmar) o cambia a General",
+                "Public channel (" .. curChan .. ") not active here — enter a capital city (e.g. Orgrimmar) or switch to General"
+            )
+        end
+        local stLbl1 = DS.UI.CreateLabel(stCard, stHead, 11, stCol, "LEFT")
+        stLbl1:SetWidth(608)
+        stLbl1:SetPoint("TOPLEFT", 12, -10)
+
+        local stLbl2 = DS.UI.CreateLabel(stCard,
+            DS.T("Sincronización anti-spam entre oficiales: al publicar un anuncio, bloquea duplicados en esa zona/canal durante " .. cdMin .. " min.",
+                 "Anti-spam officer sync: posting locks duplicate recruitment posts in that zone/channel for " .. cdMin .. " min."),
+            10, DS.COLORS.STEEL_DIM, "LEFT")
+        stLbl2:SetWidth(608)
+        stLbl2:SetPoint("TOPLEFT", 12, -32)
+        y = y - 68
+
+        -- Controls Row: Language [ES / EN], Channel [Comercio / General], GM Cooldown [10m / 15m / 30m]
+        local langLbl = track(DS.UI.CreateLabel(c, DS.T("Idioma anuncio:", "Ad language:"), 10, DS.COLORS.GOLD, "LEFT"))
+        langLbl:SetPoint("TOPLEFT", 2, y - 6)
+
+        local btnES = track(DS.UI.CreateButton(c, "ES", 42, 22, curLang == "ES" and "gold" or "ghost", function()
+            cfg.recruitLang = "ES"; DS.MainFrame.Refresh()
+        end))
+        btnES:SetPoint("LEFT", langLbl, "RIGHT", 6, 0)
+
+        local btnEN = track(DS.UI.CreateButton(c, "EN", 42, 22, curLang == "EN" and "gold" or "ghost", function()
+            cfg.recruitLang = "EN"; DS.MainFrame.Refresh()
+        end))
+        btnEN:SetPoint("LEFT", btnES, "RIGHT", 4, 0)
+
+        local chanLbl = track(DS.UI.CreateLabel(c, DS.T("Canal:", "Channel:"), 10, DS.COLORS.GOLD, "LEFT"))
+        chanLbl:SetPoint("LEFT", btnEN, "RIGHT", 14, 0)
+
+        local btnTrade = track(DS.UI.CreateButton(c, DS.T("Comercio (/2)", "Trade (/2)"), 98, 22, curChan == "TRADE" and "crimson" or "ghost", function()
+            cfg.recruitChannel = "TRADE"; DS.MainFrame.Refresh()
+        end))
+        btnTrade:SetPoint("LEFT", chanLbl, "RIGHT", 6, 0)
+
+        local btnGen = track(DS.UI.CreateButton(c, "General (/1)", 92, 22, curChan == "GENERAL" and "crimson" or "ghost", function()
+            cfg.recruitChannel = "GENERAL"; DS.MainFrame.Refresh()
+        end))
+        btnGen:SetPoint("LEFT", btnTrade, "RIGHT", 4, 0)
+
+        if DS.IsGM() then
+            local cdOpts = { 10, 15, 30 }
+            local prevBtn = nil
+            for idx = #cdOpts, 1, -1 do
+                local mVal = cdOpts[idx]
+                local cb = track(DS.UI.CreateButton(c, mVal .. "m", 42, 22, cdMin == mVal and "gold" or "ghost", function()
+                    cfg.recruitCooldownMin = mVal; DS.MainFrame.Refresh()
+                end))
+                if not prevBtn then
+                    cb:SetPoint("TOPRIGHT", 0, y - 1)
+                else
+                    cb:SetPoint("RIGHT", prevBtn, "LEFT", -4, 0)
+                end
+                prevBtn = cb
+            end
+        end
+        y = y - 32
+
+        -- Message Editor & 1-Click Hardware Publish Card
+        local defaultES = "<Dread Syndicate> Sindicato PvP Horda recluta y acepta Contratos de Caza. Descarga 'Dread Syndicate' en CurseForge para postular o encargar un objetivo en /ds"
+        local defaultEN = "<Dread Syndicate> Horde PvP Syndicate recruiting & taking Bounty Contracts. Download 'Dread Syndicate' on CurseForge to apply or place a bounty via /ds"
+        local savedMsg = (curLang == "EN") and (cfg.recruitMsgEN or defaultEN) or (cfg.recruitMsgES or defaultES)
+        local curDraft = (curLang == "EN") and subState.recruitDraftEN or subState.recruitDraftES
+        if curDraft == nil then curDraft = savedMsg end
+
+        local edCard = track(DS.UI.CreateCard(c, 632, 168, DS.COLORS.GOLD))
+        edCard:SetPoint("TOPLEFT", 0, y)
+
+        local edHdr = DS.UI.CreateLabel(edCard,
+            DS.T("Mensaje de Reclutamiento (" .. curLang .. ") — máx. 255 caracteres de chat WoW:",
+                 "Recruitment Message (" .. curLang .. ") — max 255 WoW chat bytes:"),
+            11, DS.COLORS.GOLD_BRIGHT, "LEFT")
+        edHdr:SetPoint("TOPLEFT", 12, -10)
+
+        local bytesLbl = DS.UI.CreateLabel(edCard, tostring(#curDraft) .. " / 255", 10, (#curDraft > 255) and DS.COLORS.CRIMSON_BRIGHT or DS.COLORS.STEEL_DIM, "RIGHT")
+        bytesLbl:SetPoint("TOPRIGHT", -12, -10)
+
+        local msgIn = DS.UI.CreateInput(edCard, 608, 26, DS.T("Texto del anuncio...", "Recruitment text..."))
+        msgIn:SetPoint("TOPLEFT", 12, -30)
+        if msgIn.SetMaxLetters then pcall(msgIn.SetMaxLetters, msgIn, 255) end
+        msgIn:SetText(curDraft)
+
+        local prevTitle = DS.UI.CreateLabel(edCard, DS.T("Vista previa completa:", "Full wrapped preview:"), 10, DS.COLORS.STEEL_DIM, "LEFT")
+        prevTitle:SetPoint("TOPLEFT", 12, -64)
+
+        local prevBody = DS.UI.CreateLabel(edCard, curDraft, 10, DS.COLORS.BONE, "LEFT")
+        prevBody:SetWidth(608)
+        prevBody:SetPoint("TOPLEFT", 12, -80)
+
+        msgIn._onChange = function(t)
+            if curLang == "EN" then
+                subState.recruitDraftEN = t
+            else
+                subState.recruitDraftES = t
+            end
+            bytesLbl:SetText(tostring(#t) .. " / 255")
+            prevBody:SetText(t)
+        end
+
+        local saveBtn = DS.UI.CreateButton(edCard, DS.T("Guardar texto", "Save text"), 116, 24, "ghost", function()
+            local txt = DS.Trim(msgIn:GetText() or ""):sub(1, 255)
+            if curLang == "EN" then
+                cfg.recruitMsgEN = txt
+                subState.recruitDraftEN = nil
+            else
+                cfg.recruitMsgES = txt
+                subState.recruitDraftES = nil
+            end
+            DS.Print(DS.T("Mensaje de reclutamiento (" .. curLang .. ") guardado.", "Recruitment message (" .. curLang .. ") saved."))
+            DS.MainFrame.Refresh()
+        end)
+        saveBtn:SetPoint("BOTTOMLEFT", 12, 10)
+
+        local rstBtn = DS.UI.CreateButton(edCard, DS.T("Texto oficial", "Default text"), 116, 24, "ghost", function()
+            if curLang == "EN" then
+                cfg.recruitMsgEN = defaultEN
+                subState.recruitDraftEN = nil
+            else
+                cfg.recruitMsgES = defaultES
+                subState.recruitDraftES = nil
+            end
+            DS.MainFrame.Refresh()
+        end)
+        rstBtn:SetPoint("LEFT", saveBtn, "RIGHT", 6, 0)
+
+        local pubLbl = (remSec > 0)
+            and DS.T("En enfriamiento (" .. DS.FormatDuration(remSec) .. ")", "Cooldown (" .. DS.FormatDuration(remSec) .. ")")
+            or  DS.T("Publicar Anuncio (1 clic)", "Post Recruitment (1-Click)")
+        local pubBtn = DS.UI.CreateButton(edCard, pubLbl, 206, 26, (remSec > 0) and "ghost" or "gold", function()
+            local txt = DS.Trim(msgIn:GetText() or "")
+            local ok, code, ex1, ex2 = DS.Command.PostRecruitmentMessage(txt, curChan, curLang)
+            if ok then
+                if curLang == "EN" then subState.recruitDraftEN = nil else subState.recruitDraftES = nil end
+            else
+                if code == "COOLDOWN" then
+                    DS.Print(DS.T(
+                        "Ya se publicó recientemente por " .. tostring(ex2 or "Oficial") .. " — espera " .. DS.FormatDuration(ex1 or 60) .. ".",
+                        "Already posted recently by " .. tostring(ex2 or "Officer") .. " — wait " .. DS.FormatDuration(ex1 or 60) .. "."
+                    ))
+                elseif code == "NO_CHANNEL" then
+                    DS.Print(DS.T(
+                        "No estás en el canal público seleccionado. Entra en una capital (Comercio) o cambia a General (/1).",
+                        "You are not in the selected public channel. Enter a capital city (Trade) or switch to General (/1)."
+                    ))
+                elseif code == "IN_COMBAT" then
+                    DS.Print(DS.T("Espera a salir de combate para publicar el anuncio.", "Leave combat before posting recruitment."))
+                elseif code == "IN_INSTANCE" then
+                    DS.Print(DS.T("El anuncio de reclutamiento solo se envía en mundo abierto / ciudades.", "Recruitment ads can only be posted in open world / cities."))
+                end
+            end
+            DS.MainFrame.Refresh()
+        end)
+        pubBtn:SetPoint("BOTTOMRIGHT", -12, 10)
 
     elseif subState.cmdSub == "GM_VAULT" and DS.IsGM() then
         local aBtn = track(DS.UI.CreateButton(c, DS.L("GM_ACTIVE"), 130, 22, subState.gmFolder == "ACTIVE" and "gold" or "ghost", function()
@@ -2506,7 +2926,13 @@ end
 function DS.MainFrame.OpenCommandInbox(subTab)
     if not DS.IsCommand() then return end
     activeTab = "COMMAND"
-    subState.cmdSub = (subTab == "GM_VAULT" and DS.IsGM()) and "GM_VAULT" or "INBOX"
+    if subTab == "GM_VAULT" and DS.IsGM() then
+        subState.cmdSub = "GM_VAULT"
+    elseif subTab == "RECRUIT" or subTab == "AUDIT" or subTab == "BROADCAST" then
+        subState.cmdSub = subTab
+    else
+        subState.cmdSub = "INBOX"
+    end
     subState.inboxFilter = "PENDING"
     subState.cmdPage = 1
     subState.showGuide = false
@@ -2516,7 +2942,7 @@ end
 function DS.MainFrame.OpenBountiesTab(filterId)
     if not DS.IsMember() or DS.IsProspect() then return end
     activeTab = "BOUNTIES"
-    if filterId == "BOUNTY" or filterId == "VENDETTA" or filterId == "HISTORY" then
+    if filterId == "BOUNTY" or filterId == "VENDETTA" or filterId == "WAR" or filterId == "HISTORY" then
         subState.bountyFilter = filterId
     else
         subState.bountyFilter = "BOUNTY"
@@ -2554,7 +2980,7 @@ DS.RegisterCallback("OPEN_PUBLIC_TAB", function(tabId) DS.MainFrame.OpenPublicTa
 
 local refreshEvents = {
     "LANG_CHANGED", "PLAYER_INFO_UPDATED", "TRIALS_UPDATED", "LEDGER_UPDATED",
-    "BOUNTIES_UPDATED", "BG_HISTORY_UPDATED", "OPS_UPDATED", "MAP_UPDATED",
+    "BOUNTIES_UPDATED", "KOS_GUILDS_UPDATED", "BG_HISTORY_UPDATED", "OPS_UPDATED", "MAP_UPDATED",
     "INFAMY_UPDATED", "COMMAND_UPDATED", "ROSTER_UPDATED", "LAYER_UPDATED",
 }
 for i = 1, #refreshEvents do

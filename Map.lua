@@ -38,6 +38,7 @@ function DS.Map.BroadcastPosition()
         x = x,
         y = y,
         layerID = DS.player.layerID or 0,
+        layerToken = DS.SafeStr(DS.player.layerToken, ""),
         inCombat = inCombat,
         zoneText = zoneText,
         instanceType = instanceType,
@@ -54,6 +55,7 @@ function DS.Map.BroadcastPosition()
         inCombat and "1" or "0",
         zoneText,
         instanceType,
+        DS.SafeStr(DS.player.layerToken, ""),
     }, 12)
 end
 
@@ -76,6 +78,7 @@ DS.Comm.Register("POS", function(fields, sender)
         inCombat = (fields[7] == "1"),
         zoneText = DS.Trim(DS.SafeStr(fields[8], "")),
         instanceType = DS.SafeStr(fields[9], "none"),
+        layerToken = DS.Trim(DS.SafeStr(fields[10], "")),
         ts = DS.Now(),
     }
     -- Purge any stale first-name-only key matching this full-name sender
@@ -90,6 +93,7 @@ DS.Comm.Register("POS", function(fields, sender)
         rec.zoneID = entry.mapID
         if entry.zoneText ~= "" then rec.zoneName = entry.zoneText end
         rec.layerID = entry.layerID > 0 and entry.layerID or rec.layerID
+        rec.layerToken = entry.layerToken ~= "" and entry.layerToken or rec.layerToken
         rec.online = true
         rec.lastSeen = entry.ts
     end
@@ -114,11 +118,78 @@ function DS.Map.GetVisibleDeployment()
     return list
 end
 
+local LAYER_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+function DS.Map.GetZoneLayerLetter(mapID, token)
+    mapID = tonumber(mapID) or 0
+    token = DS.Trim(DS.SafeStr(token, ""))
+    if mapID <= 0 or token == "" then return "" end
+
+    local unique = {}
+    local seen = {}
+    local now = DS.Now()
+    for _, info in pairs(DS.Map.liveCoords) do
+        if (now - (info.ts or 0)) <= 300 and (tonumber(info.mapID) or 0) == mapID then
+            local tk = DS.Trim(DS.SafeStr(info.layerToken, ""))
+            if tk ~= "" and not seen[tk] then
+                seen[tk] = true
+                unique[#unique + 1] = tk
+            end
+        end
+    end
+    if not seen[token] then
+        unique[#unique + 1] = token
+    end
+    table.sort(unique)
+    for i = 1, #unique do
+        if unique[i] == token then
+            local idx = math.min(i, #LAYER_LETTERS)
+            return LAYER_LETTERS:sub(idx, idx)
+        end
+    end
+    return "A"
+end
+
+function DS.Map.CompareWithMyLayer(memberInfo)
+    if not memberInfo then return "UNKNOWN", "" end
+    local isInst = (memberInfo.instanceType and memberInfo.instanceType ~= "" and memberInfo.instanceType ~= "none")
+    if isInst or (tonumber(memberInfo.mapID) or 0) <= 0 then
+        return "UNKNOWN", ""
+    end
+    local theirToken = DS.Trim(DS.SafeStr(memberInfo.layerToken, ""))
+    local letter = DS.Map.GetZoneLayerLetter(memberInfo.mapID, theirToken)
+    local myMap = DS.Map.liveCoords[DS.player.name] and DS.Map.liveCoords[DS.player.name].mapID
+    if not myMap or myMap <= 0 then
+        myMap = DS.Data.GetCurrentPlayerLocation()
+    end
+    local myToken = DS.Trim(DS.SafeStr(DS.player.layerToken, ""))
+    if myMap == memberInfo.mapID and myToken ~= "" and theirToken ~= "" then
+        if myToken == theirToken then
+            return "SAME", letter
+        else
+            return "DIFF", letter
+        end
+    end
+    return "UNKNOWN", letter
+end
+
 -- ============================================================================
 -- 1-Click Guild Layer Hop / Group Join (Radar & SOS Alerts — 100% ToS-Safe)
 -- ============================================================================
 
 local lastJoinReqAt = {}
+
+local function CanAutoHostLayerInvite()
+    if not DS.db or not DS.db.config or DS.db.config.autoHostLayerHop ~= true then return false end
+    if not DS.IsSlayerOrHigher() then return false end
+    if DS.Combat and DS.Combat.IsOpenWorld and not DS.Combat.IsOpenWorld() then return false end
+    if _G.IsInRaid and DS.SafeBool(_G.IsInRaid(), false) then return false end
+    local inGroup = _G.IsInGroup and DS.SafeBool(_G.IsInGroup(), false) or false
+    if not inGroup then return true end
+    local isLead = _G.UnitIsGroupLeader and DS.SafeBool(_G.UnitIsGroupLeader("player"), false) or false
+    local gSize = _G.GetNumGroupMembers and DS.SafeNum(_G.GetNumGroupMembers(), 1) or 1
+    return isLead and gSize < 5
+end
 
 function DS.Map.RequestJoinMember(targetName, reason)
     if not DS.IsMember() or not DS.db then return false, "NOT_MEMBER" end
@@ -133,12 +204,12 @@ function DS.Map.RequestJoinMember(targetName, reason)
     end
     lastJoinReqAt[key] = now
 
-    local tag = (reason == "SOS") and "SOS" or "RADAR"
+    local tag = (reason == "SOS" and "SOS") or (reason == "HOP" and "HOP") or "RADAR"
     DS.Comm.SendWhisper(targetName, "LAY_JOIN", { DS.player.name, tag }, 1)
-    DS.Print(DS.T(
-        "Solicitud de grupo/capa enviada a " .. targetName .. " (" .. tag .. ").",
-        "Group/layer join request sent to " .. targetName .. " (" .. tag .. ")."
-    ))
+    DS.Print(tag == "HOP"
+        and DS.T("Petición de Salto de Capa enviada a " .. targetName .. "...", "Layer Hop request sent to " .. targetName .. "...")
+        or  DS.T("Solicitud de grupo/capa enviada a " .. targetName .. " (" .. tag .. ").", "Group/layer join request sent to " .. targetName .. " (" .. tag .. ").")
+    )
     return true
 end
 
@@ -146,24 +217,55 @@ DS.Comm.Register("LAY_JOIN", function(fields, sender)
     if not DS.IsMember() or not DS.db then return end
     local reqName = DS.NormalizeName(fields[1] or sender)
     if reqName == "" or DS.IsSamePlayer(reqName, DS.player.name) then return end
+    local reqRank = nil
     local isKnownMember = false
     if DS.db.members then
-        for mName in pairs(DS.db.members) do
-            if DS.IsSamePlayer(mName, reqName) then isKnownMember = true; break end
+        for mName, mRec in pairs(DS.db.members) do
+            if DS.IsSamePlayer(mName, reqName) then
+                isKnownMember = true
+                reqRank = mRec and mRec.rankLvl
+                break
+            end
         end
     end
     if not isKnownMember and DS.Map.liveCoords then
-        for cName in pairs(DS.Map.liveCoords) do
-            if DS.IsSamePlayer(cName, reqName) then isKnownMember = true; break end
+        for cName, cRec in pairs(DS.Map.liveCoords) do
+            if DS.IsSamePlayer(cName, reqName) then
+                isKnownMember = true
+                reqRank = cRec and cRec.rankLvl
+                break
+            end
         end
     end
     if not isKnownMember then return end
+    -- Prospects remain isolated from pulling higher-ranked officers onto layers unless SOS
+    local rawPlan = DS.SafeStr(fields[2], "RADAR")
+    local plan = (rawPlan == "SOS" and "SOS") or (rawPlan == "HOP" and "HOP") or "RADAR"
+    if reqRank == 7 and DS.player.rankLvl < 7 and plan == "HOP" then return end
 
-    local plan = (fields[2] == "SOS") and "SOS" or "RADAR"
+    if CanAutoHostLayerInvite() and DS.Ops and DS.Ops.InvitePlayer and DS.Ops.InvitePlayer(reqName) then
+        DS.Comm.SendWhisper(reqName, "LAY_ACK", { DS.player.name, DS.SafeStr(DS.player.layerToken, "") }, 1)
+        DS.Print(DS.T(
+            "Salto de Capa: invitando automáticamente a " .. reqName .. " a tu capa.",
+            "Layer Hop: auto-inviting " .. reqName .. " onto your layer."
+        ))
+        return
+    end
+
     DS.FireCallback("LAYER_INVITE_PROMPT", {
         hunter = reqName,
         plan = plan,
     })
+end)
+
+DS.Comm.Register("LAY_ACK", function(fields, sender)
+    if not DS.IsMember() then return end
+    local host = DS.NormalizeName(fields[1] or sender)
+    if host == "" then return end
+    DS.Print(DS.T(
+        "¡" .. host .. " te ha enviado invitación para saltar a su capa!",
+        host .. " sent you an invite to hop onto their layer!"
+    ))
 end)
 
 -- ============================================================================
@@ -353,6 +455,11 @@ end)
 
 DS.RegisterCallback("ENTERING_WORLD", function()
     DS.Map.BroadcastPosition()
+end)
+
+DS.RegisterCallback("LAYER_UPDATED", function()
+    DS.Map.BroadcastPosition()
+    DS.FireCallback("MAP_UPDATED")
 end)
 
 DS.RegisterCallback("CORE_LOGIN", function()

@@ -5,7 +5,7 @@ local ADDON_NAME, DS = ...
 _G.DreadSyndicate = DS
 
 DS.ADDON_NAME = ADDON_NAME or "DreadSyndicate"
-DS.VERSION = "1.0.35"
+DS.VERSION = "1.0.36"
 DS.OATH_VERSION = "1.0"
 DS.GUILD_NAME = "Dread Syndicate"
 DS.PREFIX = "DreadSyn"
@@ -422,6 +422,13 @@ DS.DEFAULTS_GLOBAL = {
         showKillBanners = true,
         showNameplateBadges = true,
         showInfamyPlates = true,
+        autoContractScreenshot = true,
+        autoHostLayerHop = false,
+        recruitCooldownMin = 15,
+        recruitChannel = "TRADE",
+        recruitLang = "ES",
+        recruitMsgES = "<Dread Syndicate> Sindicato PvP Horda recluta y acepta Contratos de Caza. Descarga 'Dread Syndicate' en CurseForge para postular o encargar un objetivo en /ds",
+        recruitMsgEN = "<Dread Syndicate> Horde PvP Syndicate recruiting & taking Bounty Contracts. Download 'Dread Syndicate' on CurseForge to apply or place a bounty via /ds",
         playSounds = true,
         minimapAngle = 225,
         prospectsSeeProspects = false,
@@ -433,6 +440,9 @@ DS.DEFAULTS_GLOBAL = {
     bgHistory = {},     -- newest first, capped at maxBGLog
     -- Active Systems
     bounties = {},      -- contracts + vendettas (id keyed list)
+    kosGuilds = {},     -- Alliance guilds declared at war by Command: { { guild, reason, addedBy, ts, sightings, kills } }
+    treasuryLedger = {}, -- Verified 30% Syndicate tithe payments: { { id, bountyId, target, hunter, gold, method, verifiedBy, ts } }
+    recruitCooldowns = {}, -- Shared officer recruitment cooldowns: [zoneKey] = { officer, ts, cdSec, channel }
     clients = {},       -- [clientName] = { status = "NEW"|"VERIFIED"|"DEFAULTER", paidCount, totalGold, notes, flaggedAt, flaggedBy }
     squads = {},        -- active internal LFG squads
     prospectQueue = {}, -- [name] = { name, class, level, spec, since }
@@ -514,6 +524,7 @@ DS.player = {
     rankLvl = 7,
     rankName = "Prospect",
     layerID = nil,
+    layerToken = "",
     inDuel = false,
     simMode = nil, -- optional preview/simulation override
 }
@@ -978,6 +989,16 @@ _G.SlashCmdList["DREADSYNDICATE"] = function(msg)
         DS.Print(DS.db.config.showNameplateBadges
             and DS.T("Insignias en barras de vida (Contratos / Infamia): ACTIVADAS.", "Nameplate badges (Bounties / Infamy): ENABLED.")
             or  DS.T("Insignias en barras de vida (Contratos / Infamia): DESACTIVADAS.", "Nameplate badges (Bounties / Infamy): DISABLED."))
+    elseif cmd == "shots" or cmd == "screenshots" or cmd == "foto" then
+        DS.db.config.autoContractScreenshot = not (DS.db.config.autoContractScreenshot ~= false)
+        DS.Print(DS.db.config.autoContractScreenshot
+            and DS.T("Foto automática al ejecutar Contrato: ACTIVADA.", "Auto-screenshot on Contract execution: ENABLED.")
+            or  DS.T("Foto automática al ejecutar Contrato: DESACTIVADA.", "Auto-screenshot on Contract execution: DISABLED."))
+    elseif cmd == "hop" or cmd == "layerhop" then
+        DS.db.config.autoHostLayerHop = not (DS.db.config.autoHostLayerHop == true)
+        DS.Print(DS.db.config.autoHostLayerHop
+            and DS.T("Auto-invitar hermanos al pedir Salto de Capa: ACTIVADO.", "Auto-invite guildmates requesting Layer Hop: ENABLED.")
+            or  DS.T("Auto-invitar hermanos al pedir Salto de Capa: MANUAL (confirmación).", "Auto-invite guildmates requesting Layer Hop: MANUAL (prompt)."))
     elseif cmd == "lang" or cmd == "es" or cmd == "en" then
         local nextLang = (cmd == "es" and "ES") or (cmd == "en" and "EN") or (DS.GetLang() == "ES" and "EN" or "ES")
         DS.SetLang(nextLang)
@@ -1004,6 +1025,6 @@ _G.SlashCmdList["DREADSYNDICATE"] = function(msg)
         DS.db.config.debug = not DS.db.config.debug
         DS.Print("Debug: " .. tostring(DS.db.config.debug))
     else
-        DS.Print("/ds | /ds sos | /ds hud | /ds resetpos | /ds es | /ds en | /ds testkill | /ds testfall | /ds testslayer | /ds testreaper | /ds testoath")
+        DS.Print("/ds | /ds sos | /ds hud | /ds plates | /ds shots | /ds hop | /ds resetpos | /ds es | /ds en")
     end
 end

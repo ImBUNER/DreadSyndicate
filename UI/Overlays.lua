@@ -332,6 +332,15 @@ local function BuildKillBanner()
     f.line3:SetWidth(296)
     f.line3:SetPoint("TOPLEFT", f.line2, "BOTTOMLEFT", 0, -3)
 
+    f.sosQuickBtn = DS.UI.CreateButton(f, DS.T("Pedir SOS", "Send SOS"), 76, 18, "crimson", function()
+        if DS.Bounties and DS.Bounties.TriggerSOS then
+            DS.Bounties.TriggerSOS()
+        end
+        f:Hide()
+    end)
+    f.sosQuickBtn:SetPoint("BOTTOMRIGHT", -10, 6)
+    f.sosQuickBtn:Hide()
+
     f:SetScript("OnClick", function(self)
         if _G.IsShiftKeyDown and _G.IsShiftKeyDown() then return end
         if self._mapID and self._mapID > 0 and DS.Map and DS.Map.FocusLocation then
@@ -356,6 +365,7 @@ function DS.Overlays.ShowKillBanner(entry, isFall)
 
     local zoneName = DS.Data.GetZoneName(entry.mapID, entry.zoneText)
     local coords = (entry.x and entry.x > 0) and string.format(" (%.1f, %.1f)", entry.x, entry.y) or ""
+    local showDuration = 4.5
 
     if isFall then
         -- Desaturated cold ash/gray Ally Slain aesthetic
@@ -368,16 +378,34 @@ function DS.Overlays.ShowKillBanner(entry, isFall)
         f.edgeLeft:SetWidth(3)
         f.edgeRight:SetWidth(3)
 
+        local isSelfFall = DS.IsSamePlayer(entry.victim, DS.player and DS.player.name or "")
+        local spellStr = DS.Trim(DS.SafeStr(entry.killingSpell, ""))
+        local spellTag = (spellStr ~= "") and ("  |cFFD06068[" .. spellStr .. "]|r") or ""
+
         local rInfo = DS.GetRankInfo(entry.victimRank or 5)
         f.line1:SetTextColor(0.72, 0.73, 0.76, 1)
-        f.line1:SetText(DS.L("ALLY_SLAIN"))
+        f.line1:SetText(isSelfFall and DS.T("CAÍDO EN COMBATE", "SLAIN IN COMBAT") or DS.L("ALLY_SLAIN"))
         f.badgeRight:SetTextColor(0.62, 0.63, 0.66, 1)
         f.badgeRight:SetText(DS.L("VENDETTA_48H"))
-        f.line2:SetText(string.format("%s %s  <-  %s", rInfo.tag, entry.victim, entry.killer))
+        f.line2:SetText(string.format("%s %s  <-  %s%s", rInfo.tag, entry.victim, entry.killer, spellTag))
         f.line3:SetTextColor(0.60, 0.61, 0.64, 1)
         f.line3:SetText(zoneName .. coords .. "  ·  " .. DS.L("CLICK_MAP_HINT"))
         f._pinLabel = DS.L("ALLY_SLAIN") .. ": " .. entry.victim
+
+        local canShowSOS = isSelfFall and DS.IsMember()
+            and (not DS.Combat or not DS.Combat.IsOpenWorld or DS.Combat.IsOpenWorld())
+        if canShowSOS and f.sosQuickBtn then
+            f.sosQuickBtn:SetLabel(DS.T("Pedir SOS", "Send SOS"))
+            f.sosQuickBtn:Show()
+            f.line3:SetWidth(214)
+            showDuration = 8.0
+        else
+            if f.sosQuickBtn then f.sosQuickBtn:Hide() end
+            f.line3:SetWidth(296)
+        end
     else
+        if f.sosQuickBtn then f.sosQuickBtn:Hide() end
+        f.line3:SetWidth(296)
         -- Escalating crimson bleeding borders (1 -> 5+ kills), gold accent for Vendetta/Bounty
         local streak = math.max(1, math.min(5, entry.streak or 1))
         local isVendettaKill = (entry.killType == "VENDETTA")
@@ -430,7 +458,7 @@ function DS.Overlays.ShowKillBanner(entry, isFall)
     f._hideToken = (f._hideToken or 0) + 1
     local myToken = f._hideToken
     if _G.C_Timer and _G.C_Timer.After then
-        _G.C_Timer.After(4.5, function()
+        _G.C_Timer.After(showDuration, function()
             if f._hideToken == myToken then f:Hide() end
         end)
     end
@@ -695,6 +723,8 @@ function DS.Overlays.ShowLayerInvitePrompt(info)
         titleStr = DS.T("PLAN A · SALTO DE CAPA DEL CONTRATO", "PLAN A · CONTRACT LAYER HOP")
     elseif info.plan == "SOS" then
         titleStr = DS.T("SOS · REFUERZO PIDE SALTO DE CAPA", "SOS · REINFORCEMENT LAYER HOP")
+    elseif info.plan == "HOP" then
+        titleStr = DS.T("RADAR · SALTO DE CAPA DEL SINDICATO", "RADAR · SYNDICATE LAYER HOP")
     elseif info.plan == "RADAR" then
         titleStr = DS.T("RADAR · PETICIÓN DE GRUPO / CAPA", "RADAR · GROUP / LAYER JOIN")
     else
@@ -1203,6 +1233,33 @@ DS.RegisterCallback("TARGET_SPOTTED_ALERT", function(info)
     )
 end)
 
+DS.RegisterCallback("ENEMY_GUILD_SPOTTED_ALERT", function(info)
+    if not DS.IsSlayerOrHigher() or not info or not info.kos then return end
+    local kos = info.kos
+    local gName = DS.SafeStr(kos.guild, "Alliance")
+    local catLine = info.isLocal
+        and DS.T("GUERRA DE SANGRE CERCA · <" .. gName .. ">", "BLOOD WAR NEARBY · <" .. gName .. ">")
+        or  DS.T("AVISTADO POR " .. (info.spotter or "") .. " · <" .. gName .. ">", "SPOTTED BY " .. (info.spotter or "") .. " · <" .. gName .. ">")
+
+    local meta = DS.Data.FormatUnitMeta(info.targetLevel, info.targetClass, info.targetRace)
+    local titleLine = string.format("|c%s%s|r%s",
+        DS.Data.GetClassHex(info.targetClass), info.target or "", meta ~= "" and ("  (" .. meta .. ")") or "")
+
+    local zName = DS.Data.GetZoneName(info.mapID, info.zoneText)
+    local hasCoords = ((info.x or 0) > 0) or ((info.y or 0) > 0)
+    local bodyLine = hasCoords and string.format("%s (%.1f, %.1f)", zName, info.x, info.y) or zName
+
+    PlayDreadSound(3175)
+    DS.Overlays.ShowBanner(
+        catLine,
+        titleLine,
+        bodyLine,
+        DS.COLORS.CRIMSON_BRIGHT,
+        DS.T("Ver Mapa", "Open Map"),
+        function() DS.Map.FocusLocation(info.mapID, info.x, info.y, "<" .. gName .. "> " .. (info.target or ""), false) end
+    )
+end)
+
 local function AppendMarkedTooltipLine(tooltip)
     if not tooltip or not DS.IsMember() then return end
     if not tooltip.GetUnit then return end
@@ -1216,15 +1273,31 @@ local function AppendMarkedTooltipLine(tooltip)
 
     local isEnemy = _G.UnitIsEnemy and DS.SafeBool(_G.UnitIsEnemy("player", unit), false) or false
     if isEnemy then
-        if not DS.IsSlayerOrHigher() or not DS.Bounties or not DS.Bounties.FindActiveTarget then return end
-        local b = DS.Bounties.FindActiveTarget(name)
-        if not b then return end
-
-        local badge = (b.kind == "BOUNTY")
-            and DS.T("CONTRATO ACTIVO (" .. tostring(b.gold or 0) .. "g)", "ACTIVE BOUNTY (" .. tostring(b.gold or 0) .. "g)")
-            or  DS.T("VENDETTA 48H (+25 pts)", "VENDETTA 48H (+25 pts)")
-        if tooltip.AddLine then
-            pcall(tooltip.AddLine, tooltip, "|cFFF0C759[Dread Syndicate]|r |cFFE03540" .. badge .. "|r")
+        if not DS.IsSlayerOrHigher() or not DS.Bounties then return end
+        local b = DS.Bounties.FindActiveTarget and DS.Bounties.FindActiveTarget(name) or nil
+        if b then
+            local badge = (b.kind == "BOUNTY")
+                and DS.T("CONTRATO ACTIVO (" .. tostring(b.gold or 0) .. "g)", "ACTIVE BOUNTY (" .. tostring(b.gold or 0) .. "g)")
+                or  DS.T("VENDETTA 48H (+25 pts)", "VENDETTA 48H (+25 pts)")
+            if tooltip.AddLine then
+                pcall(tooltip.AddLine, tooltip, "|cFFF0C759[Dread Syndicate]|r |cFFE03540" .. badge .. "|r")
+            end
+            return
+        end
+        if _G.GetGuildInfo and DS.Bounties.FindEnemyGuild then
+            local okG, gName = pcall(_G.GetGuildInfo, unit)
+            if okG and gName and not DS.IsSecret(gName) then
+                local kos = DS.Bounties.FindEnemyGuild(gName)
+                if kos then
+                    local warText = DS.T(
+                        "GUERRA DE SANGRE (<" .. tostring(kos.guild or gName) .. ">)",
+                        "BLOOD WAR (<" .. tostring(kos.guild or gName) .. ">)"
+                    )
+                    if tooltip.AddLine then
+                        pcall(tooltip.AddLine, tooltip, "|cFFF0C759[Dread Syndicate]|r |cFFF0612E" .. warText .. "|r")
+                    end
+                end
+            end
         end
     else
         -- Friendly guildmate: display Hall of Infamy prestige throne(s) if they hold one!

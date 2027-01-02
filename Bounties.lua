@@ -595,50 +595,114 @@ local function IsAssignedHunter(entry, playerName)
     return false
 end
 
+local enemyGuildAlertCD = {} -- [lowerPlayerName] = lastAlertTimestamp (90s anti-spam)
+local lastTrophyShotAt = 0
+
 function DS.Bounties.ResetSpottedCooldowns()
     spottedAlertCD = {}
+    enemyGuildAlertCD = {}
+    lastTrophyShotAt = 0
 end
 
-function DS.Bounties.OnTargetSpotted(targetName, classFile, level, raceFile)
-    -- Prospects are completely isolated from Bounties & Vendettas
+local function ScheduleContractTrophyScreenshot(targetName)
+    if not DS.db or not DS.db.config or DS.db.config.autoContractScreenshot == false then return false end
+    if DS.Combat and DS.Combat.IsOpenWorld and not DS.Combat.IsOpenWorld() then return false end
+    local now = DS.Now()
+    if lastTrophyShotAt > 0 and (now - lastTrophyShotAt) < 10 then return false end
+    lastTrophyShotAt = now
+
+    local function FireShot()
+        if type(_G.Screenshot) == "function" then
+            local ok = pcall(_G.Screenshot)
+            if ok then
+                DS.Print("|cFFF0C759" .. DS.T(
+                    "Foto Trofeo guardada automáticamente en Screenshots (Contrato: " .. tostring(targetName or "") .. ").",
+                    "Trophy Screenshot auto-saved in Screenshots (Contract: " .. tostring(targetName or "") .. ")."
+                ) .. "|r")
+            end
+        end
+    end
+
+    if _G.C_Timer and _G.C_Timer.After then
+        _G.C_Timer.After(0.65, FireShot)
+    else
+        FireShot()
+    end
+    return true
+end
+
+function DS.Bounties.OnTargetSpotted(targetName, classFile, level, raceFile, enemyGuild)
+    -- Prospects are completely isolated from Bounties, Vendettas & Guild Wars
     if not DS.IsSlayerOrHigher() then return end
     local b = DS.Bounties.FindActiveTarget(targetName)
-    if not b then return end
+    if b then
+        if classFile and classFile ~= "" then b.targetClass = classFile end
+        if level and level > 0 then b.targetLevel = level end
+        if raceFile and raceFile ~= "" then b.targetRace = raceFile end
 
-    if classFile and classFile ~= "" then b.targetClass = classFile end
-    if level and level > 0 then b.targetLevel = level end
-    if raceFile and raceFile ~= "" then b.targetRace = raceFile end
+        local now = DS.Now()
+        local mapID, x, y, zoneText = DS.Data.GetCurrentPlayerLocation()
+        if mapID and mapID > 0 then
+            b.mapID = mapID
+            b.x = x
+            b.y = y
+        end
 
-    local now = DS.Now()
-    local mapID, x, y, zoneText = DS.Data.GetCurrentPlayerLocation()
-    if mapID and mapID > 0 then
-        b.mapID = mapID
-        b.x = x
-        b.y = y
+        -- Local Spy-style alert for the member who just spotted the marked target (90s cooldown)
+        if (now - (spottedAlertCD[b.id] or 0)) >= SPOTTED_ALERT_COOLDOWN then
+            spottedAlertCD[b.id] = now
+            DS.FireCallback("TARGET_SPOTTED_ALERT", {
+                entry = b,
+                spotter = DS.player.name,
+                isLocal = true,
+                mapID = b.mapID or mapID or 0,
+                x = b.x or x or 0,
+                y = b.y or y or 0,
+                zoneText = zoneText or "",
+            })
+        end
+
+        -- Relay sighting to guild (throttled every 20s per target)
+        if (now - (b.spottedAt or 0)) >= 20 then
+            b.spottedAt = now
+            DS.Comm.SendGuild("BNT_SPT", {
+                b.id, tostring(b.mapID or 0), tostring(b.x or 0), tostring(b.y or 0),
+                "0", DS.player.name, zoneText or "",
+            }, 15)
+            DS.FireCallback("BOUNTIES_UPDATED")
+        end
+        return
     end
 
-    -- Local Spy-style alert for the member who just spotted the marked target (90s cooldown)
-    if (now - (spottedAlertCD[b.id] or 0)) >= SPOTTED_ALERT_COOLDOWN then
-        spottedAlertCD[b.id] = now
-        DS.FireCallback("TARGET_SPOTTED_ALERT", {
-            entry = b,
-            spotter = DS.player.name,
-            isLocal = true,
-            mapID = b.mapID or mapID or 0,
-            x = b.x or x or 0,
-            y = b.y or y or 0,
-            zoneText = zoneText or "",
-        })
-    end
-
-    -- Relay sighting to guild (throttled every 20s per target)
-    if (now - (b.spottedAt or 0)) >= 20 then
-        b.spottedAt = now
-        DS.Comm.SendGuild("BNT_SPT", {
-            b.id, tostring(b.mapID or 0), tostring(b.x or 0), tostring(b.y or 0),
-            "0", DS.player.name, zoneText or "",
-        }, 15)
-        DS.FireCallback("BOUNTIES_UPDATED")
+    -- Secondary check: Alliance Guild Declared at War (Guild-Wide KOS)
+    local cleanGuild = DS.Trim(DS.SafeStr(enemyGuild, ""))
+    if cleanGuild ~= "" and DS.Bounties.FindEnemyGuild then
+        local kos = DS.Bounties.FindEnemyGuild(cleanGuild)
+        if kos then
+            local now = DS.Now()
+            local mapID, x, y, zoneText = DS.Data.GetCurrentPlayerLocation()
+            local pKey = DS.NormalizeName(targetName):lower()
+            kos.lastSeenAt = now
+            if zoneText and zoneText ~= "" then kos.lastZone = zoneText end
+            if pKey ~= "" and (now - (enemyGuildAlertCD[pKey] or 0)) >= SPOTTED_ALERT_COOLDOWN then
+                enemyGuildAlertCD[pKey] = now
+                kos.sightings = (kos.sightings or 0) + 1
+                DS.FireCallback("ENEMY_GUILD_SPOTTED_ALERT", {
+                    kos = kos,
+                    target = DS.NormalizeName(targetName),
+                    targetClass = classFile or "",
+                    targetLevel = level or 60,
+                    targetRace = raceFile or "",
+                    spotter = DS.player.name,
+                    isLocal = true,
+                    mapID = mapID or 0,
+                    x = x or 0,
+                    y = y or 0,
+                    zoneText = zoneText or "",
+                })
+                DS.FireCallback("KOS_GUILDS_UPDATED")
+            end
+        end
     end
 end
 
@@ -663,11 +727,28 @@ function DS.Bounties.CompleteTarget(bountyId, killerName, isDuo, mapID, x, y)
     entry.durationSec = math.max(1, (entry.executedAt or DS.Now()) - (entry.createdAt or DS.Now()))
     entry.paymentStatus = (entry.kind == "BOUNTY" and (entry.gold or 0) > 0) and "PENDING" or "NA"
 
-    local hunterGold, treasuryGold, pct = DS.Bounties.GetSplit(entry.gold or 0, DS.player.rankLvl)
+    local killerRank = DS.player.rankLvl
+    if not DS.IsSamePlayer(entry.executedBy, DS.player.name) and DS.db and DS.db.members then
+        for mName, mRec in pairs(DS.db.members) do
+            if DS.IsSamePlayer(mName, entry.executedBy) and mRec.rankLvl ~= nil then
+                killerRank = mRec.rankLvl
+                break
+            end
+        end
+    end
+    local hunterGold, treasuryGold, pct = DS.Bounties.GetSplit(entry.gold or 0, killerRank)
     entry.hunterGold = hunterGold
     entry.treasuryGold = treasuryGold
     entry.hunterPct = pct
     local treasurer = (DS.db.config and DS.db.config.treasurer) or "Indulgencio Diezmos"
+
+    if entry.kind == "BOUNTY" and (treasuryGold or 0) > 0 then
+        local isSelfTreasurer = DS.IsSamePlayer(entry.executedBy, treasurer)
+            or (DS.IsSamePlayer(entry.executedBy, DS.player.name) and DS.IsGM())
+        entry.titheStatus = isSelfTreasurer and "VERIFIED" or "PENDING"
+    else
+        entry.titheStatus = "NA"
+    end
 
     if entry.kind == "BOUNTY" and (entry.gold or 0) > 0 then
         local rec = DS.EnsureMemberRecord(entry.executedBy)
@@ -699,6 +780,7 @@ function DS.Bounties.CompleteTarget(bountyId, killerName, isDuo, mapID, x, y)
         y = entry.y,
         durationSec = entry.durationSec,
         paymentStatus = entry.paymentStatus,
+        titheStatus = entry.titheStatus,
         ts = entry.executedAt,
     }
 
@@ -707,6 +789,7 @@ function DS.Bounties.CompleteTarget(bountyId, killerName, isDuo, mapID, x, y)
         entry.id, entry.executedBy, tostring(entry.gold or 0), tostring(treasuryGold),
         entry.client or "", treasurer, tostring(entry.mapID or 0), tostring(entry.x or 0), tostring(entry.y or 0),
         tostring(entry.durationSec or 0), tostring(hunterGold), entry.executedDuo and "1" or "0",
+        entry.titheStatus or "NA",
     })
     if entry.kind == "BOUNTY" and entry.client and entry.client ~= "" and not DS.IsSamePlayer(entry.client, DS.player.name) then
         DS.Comm.SendWhisper(entry.client, "CERT_CL", {
@@ -716,6 +799,9 @@ function DS.Bounties.CompleteTarget(bountyId, killerName, isDuo, mapID, x, y)
     end
 
     DS.FireCallback("EXECUTION_CERTIFICATE", cert)
+    if entry.kind == "BOUNTY" and DS.IsSamePlayer(entry.executedBy, DS.player.name) then
+        ScheduleContractTrophyScreenshot(entry.target)
+    end
     DS.FireCallback("BOUNTIES_UPDATED")
     return cert
 end
@@ -1161,6 +1247,8 @@ DS.Comm.Register("BNT_EXE", function(fields, sender)
     local durSec = tonumber(fields[10]) or 0
     local huntGold = tonumber(fields[11]) or math.max(0, gold - treasGold)
     local isDuo = (fields[12] == "1")
+    local titheStat = DS.SafeStr(fields[13], "")
+    local treasurer = (DS.db.config and DS.db.config.treasurer) or "Indulgencio Diezmos"
     for i = 1, #DS.db.bounties do
         local b = DS.db.bounties[i]
         if b.id == id then
@@ -1172,6 +1260,13 @@ DS.Comm.Register("BNT_EXE", function(fields, sender)
             b.hunterGold = huntGold
             b.treasuryGold = treasGold
             b.paymentStatus = (b.kind == "BOUNTY" and gold > 0) and "PENDING" or "NA"
+            if titheStat ~= "" then
+                b.titheStatus = titheStat
+            elseif b.kind == "BOUNTY" and treasGold > 0 then
+                b.titheStatus = DS.IsSamePlayer(killer, treasurer) and "VERIFIED" or "PENDING"
+            else
+                b.titheStatus = "NA"
+            end
             break
         end
     end
@@ -1485,18 +1580,317 @@ bntCombatEvt:SetScript("OnEvent", function()
     end
 end)
 
+-- ============================================================================
+-- Enemy Alliance Guilds at War (Guild-Wide KOS — Slayer+ Only, Prospects Isolated)
+-- ============================================================================
+
+local function CleanGuildTitle(raw)
+    local s = DS.Trim(DS.SafeStr(raw, ""))
+    s = s:gsub("^<+", ""):gsub(">+$", "")
+    s = s:gsub("[~|%c]", "")
+    return DS.Trim(s)
+end
+
+function DS.Bounties.GetEnemyGuilds()
+    if not DS.db then return {} end
+    DS.db.kosGuilds = DS.db.kosGuilds or {}
+    return DS.db.kosGuilds
+end
+
+function DS.Bounties.FindEnemyGuild(guildName)
+    if not DS.db or not DS.db.kosGuilds then return nil end
+    local clean = CleanGuildTitle(guildName)
+    if clean == "" then return nil end
+    local low = clean:lower()
+    if low == DS.GUILD_NAME:lower() then return nil end
+    for i = 1, #DS.db.kosGuilds do
+        local g = DS.db.kosGuilds[i]
+        if g and g.guild and g.guild:lower() == low then
+            return g, i
+        end
+    end
+    return nil
+end
+
+function DS.Bounties.AddEnemyGuild(guildName, reason)
+    if not DS.IsCommand() or not DS.db then return nil, "NO_PERM" end
+    local clean = CleanGuildTitle(guildName)
+    if clean == "" then return nil, "EMPTY" end
+    if clean:lower() == DS.GUILD_NAME:lower() then return nil, "SELF_GUILD" end
+
+    local cleanReason = DS.Trim(DS.SafeStr(reason, "")):gsub("[~|%c]", ""):sub(1, 100)
+    local existing = DS.Bounties.FindEnemyGuild(clean)
+    if existing then
+        if cleanReason ~= "" then existing.reason = cleanReason end
+        existing.updatedAt = DS.Now()
+        DS.Comm.SendGuild("KOSG_ADD", { existing.guild, existing.reason or "", DS.player.name, tostring(existing.ts or DS.Now()) })
+        DS.FireCallback("KOS_GUILDS_UPDATED")
+        return existing
+    end
+
+    local entry = {
+        guild = clean,
+        reason = cleanReason,
+        addedBy = DS.player.name,
+        ts = DS.Now(),
+        sightings = 0,
+        kills = 0,
+        lastSeenAt = 0,
+        lastZone = "",
+    }
+    DS.db.kosGuilds = DS.db.kosGuilds or {}
+    table.insert(DS.db.kosGuilds, 1, entry)
+
+    DS.Comm.SendGuild("KOSG_ADD", { entry.guild, entry.reason, entry.addedBy, tostring(entry.ts) })
+    DS.Print("|cFFE03540" .. DS.T(
+        "¡Guerra declarada contra la hermandad Alianza <" .. entry.guild .. ">!",
+        "Blood War declared against Alliance guild <" .. entry.guild .. ">!"
+    ) .. "|r")
+    DS.FireCallback("KOS_GUILDS_UPDATED")
+    return entry
+end
+
+function DS.Bounties.AddEnemyGuildFromTarget(reason)
+    if not DS.IsCommand() then return nil, "NO_PERM" end
+    if not (_G.UnitExists and DS.SafeBool(_G.UnitExists("target"), false)) then return nil, "NO_TARGET" end
+    if not (_G.UnitIsPlayer and DS.SafeBool(_G.UnitIsPlayer("target"), false)) then return nil, "NOT_PLAYER" end
+    if not (_G.UnitIsEnemy and DS.SafeBool(_G.UnitIsEnemy("player", "target"), false)) then return nil, "NOT_ENEMY" end
+    local gName = ""
+    if _G.GetGuildInfo then
+        local ok, g = pcall(_G.GetGuildInfo, "target")
+        if ok then gName = CleanGuildTitle(g) end
+    end
+    if gName == "" then return nil, "NO_GUILD" end
+    return DS.Bounties.AddEnemyGuild(gName, reason)
+end
+
+function DS.Bounties.RemoveEnemyGuild(guildName)
+    if not DS.IsCommand() or not DS.db or not DS.db.kosGuilds then return false end
+    local _, idx = DS.Bounties.FindEnemyGuild(guildName)
+    if not idx then return false end
+    local removed = table.remove(DS.db.kosGuilds, idx)
+    if removed and removed.guild then
+        DS.Comm.SendGuild("KOSG_DEL", { removed.guild, DS.player.name })
+        DS.Print(DS.T(
+            "Guerra finalizada contra <" .. removed.guild .. ">.",
+            "Blood War ended against <" .. removed.guild .. ">."
+        ))
+    end
+    DS.FireCallback("KOS_GUILDS_UPDATED")
+    return true
+end
+
+function DS.Bounties.RecordEnemyGuildKill(guildName, killerName)
+    if not DS.db or not DS.IsSlayerOrHigher() then return false end
+    local kos = DS.Bounties.FindEnemyGuild(guildName)
+    if not kos then return false end
+    kos.kills = (kos.kills or 0) + 1
+    kos.lastSeenAt = DS.Now()
+    DS.Comm.SendGuild("KOSG_KILL", { kos.guild, killerName or DS.player.name }, 3)
+    DS.FireCallback("KOS_GUILDS_UPDATED")
+    return true
+end
+
+DS.Comm.Register("KOSG_ADD", function(fields, sender)
+    if not DS.IsMember() or DS.IsProspect() or not DS.db or DS.IsSamePlayer(sender, DS.player.name) then return end
+    local gName = CleanGuildTitle(fields[1])
+    if gName == "" or gName:lower() == DS.GUILD_NAME:lower() then return end
+    local reason = DS.Trim(DS.SafeStr(fields[2], ""))
+    local author = DS.NormalizeName(fields[3] or sender)
+    local ts = tonumber(fields[4]) or DS.Now()
+
+    local existing = DS.Bounties.FindEnemyGuild(gName)
+    if existing then
+        if reason ~= "" then existing.reason = reason end
+        DS.FireCallback("KOS_GUILDS_UPDATED")
+        return
+    end
+    DS.db.kosGuilds = DS.db.kosGuilds or {}
+    table.insert(DS.db.kosGuilds, 1, {
+        guild = gName,
+        reason = reason,
+        addedBy = author,
+        ts = ts,
+        sightings = 0,
+        kills = 0,
+    })
+    DS.Print("|cFFE03540" .. DS.T(
+        "Mando (" .. author .. ") ha declarado Guerra contra la hermandad Alianza <" .. gName .. ">.",
+        "Command (" .. author .. ") declared Blood War against Alliance guild <" .. gName .. ">."
+    ) .. "|r")
+    DS.FireCallback("KOS_GUILDS_UPDATED")
+end)
+
+DS.Comm.Register("KOSG_DEL", function(fields, sender)
+    if not DS.IsMember() or not DS.db or not DS.db.kosGuilds or DS.IsSamePlayer(sender, DS.player.name) then return end
+    local _, idx = DS.Bounties.FindEnemyGuild(fields[1])
+    if idx then
+        table.remove(DS.db.kosGuilds, idx)
+        DS.FireCallback("KOS_GUILDS_UPDATED")
+    end
+end)
+
+DS.Comm.Register("KOSG_KILL", function(fields, sender)
+    if not DS.IsMember() or DS.IsProspect() or not DS.db or DS.IsSamePlayer(sender, DS.player.name) then return end
+    local kos = DS.Bounties.FindEnemyGuild(fields[1])
+    if kos then
+        kos.kills = (kos.kills or 0) + 1
+        kos.lastSeenAt = DS.Now()
+        DS.FireCallback("KOS_GUILDS_UPDATED")
+    end
+end)
+
+DS.Comm.Register("KOSG_SYNC", function(fields, sender)
+    if not DS.IsMember() or DS.IsProspect() or not DS.db or DS.IsSamePlayer(sender, DS.player.name) then return end
+    local gName = CleanGuildTitle(fields[1])
+    if gName == "" or gName:lower() == DS.GUILD_NAME:lower() then return end
+    local existing = DS.Bounties.FindEnemyGuild(gName)
+    if not existing then
+        DS.db.kosGuilds = DS.db.kosGuilds or {}
+        table.insert(DS.db.kosGuilds, {
+            guild = gName,
+            reason = DS.Trim(DS.SafeStr(fields[2], "")),
+            addedBy = DS.NormalizeName(fields[3] or sender),
+            ts = tonumber(fields[4]) or DS.Now(),
+            kills = tonumber(fields[5]) or 0,
+            sightings = tonumber(fields[6]) or 0,
+        })
+        DS.FireCallback("KOS_GUILDS_UPDATED")
+    elseif (tonumber(fields[5]) or 0) > (existing.kills or 0) then
+        existing.kills = tonumber(fields[5]) or existing.kills
+        DS.FireCallback("KOS_GUILDS_UPDATED")
+    end
+end)
+
+-- ============================================================================
+-- 30% Syndicate Treasury Tithe Control & Auto-Verification (GuildBountyForever pattern)
+-- ============================================================================
+
+local function RecordTreasuryLedgerEntry(entry, method, verifiedBy)
+    if not DS.db or not entry then return end
+    DS.db.treasuryLedger = DS.db.treasuryLedger or {}
+    for i = 1, #DS.db.treasuryLedger do
+        if DS.db.treasuryLedger[i].bountyId == entry.id then
+            DS.db.treasuryLedger[i].method = method or DS.db.treasuryLedger[i].method
+            DS.db.treasuryLedger[i].verifiedBy = verifiedBy or DS.db.treasuryLedger[i].verifiedBy
+            return
+        end
+    end
+    table.insert(DS.db.treasuryLedger, 1, {
+        id = DS.GenID("TAX"),
+        bountyId = entry.id,
+        target = entry.target or "",
+        hunter = entry.executedBy or "",
+        gold = tonumber(entry.treasuryGold) or 0,
+        method = method or "MAIL",
+        verifiedBy = verifiedBy or DS.player.name,
+        ts = DS.Now(),
+    })
+    while #DS.db.treasuryLedger > 150 do
+        table.remove(DS.db.treasuryLedger)
+    end
+end
+
+function DS.Bounties.GetPendingTithesForHunter(hunterName)
+    if not DS.db or not DS.db.bounties then return {}, 0 end
+    local who = DS.NormalizeName(hunterName or DS.player.name)
+    local out, totalGold = {}, 0
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b and b.kind == "BOUNTY" and b.status == "EXECUTED"
+            and (tonumber(b.treasuryGold) or 0) > 0
+            and b.titheStatus == "PENDING"
+            and DS.IsSamePlayer(b.executedBy or "", who) then
+            out[#out + 1] = b
+            totalGold = totalGold + (tonumber(b.treasuryGold) or 0)
+        end
+    end
+    return out, totalGold
+end
+
+function DS.Bounties.GetTreasurySummary()
+    local sum = { verifiedGold = 0, pendingGold = 0, sentGold = 0, verifiedCount = 0, pendingCount = 0 }
+    if not DS.db or not DS.db.bounties then return sum end
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b and b.kind == "BOUNTY" and b.status == "EXECUTED" and (tonumber(b.treasuryGold) or 0) > 0 then
+            local tg = tonumber(b.treasuryGold) or 0
+            local st = b.titheStatus or "PENDING"
+            if st == "VERIFIED" then
+                sum.verifiedGold = sum.verifiedGold + tg
+                sum.verifiedCount = sum.verifiedCount + 1
+            elseif st == "SENT" then
+                sum.sentGold = sum.sentGold + tg
+                sum.pendingCount = sum.pendingCount + 1
+            elseif st == "PENDING" then
+                sum.pendingGold = sum.pendingGold + tg
+                sum.pendingCount = sum.pendingCount + 1
+            end
+        end
+    end
+    return sum
+end
+
+function DS.Bounties.SetTitheStatus(bountyId, status, method, actorName, silentNet)
+    if not DS.db or not DS.db.bounties then return false end
+    if status ~= "PENDING" and status ~= "SENT" and status ~= "VERIFIED" then return false end
+    local entry = nil
+    for i = 1, #DS.db.bounties do
+        if DS.db.bounties[i].id == bountyId then entry = DS.db.bounties[i]; break end
+    end
+    if not entry or entry.kind ~= "BOUNTY" then return false end
+
+    local treasurer = (DS.db.config and DS.db.config.treasurer) or "Indulgencio Diezmos"
+    local isTreasurerChar = DS.IsSamePlayer(DS.player.name, treasurer)
+    local isOwnHunter = DS.IsSamePlayer(entry.executedBy or "", DS.player.name)
+    -- Security: only the executing Hunter may mark SENT; only Command or the Official Treasurer character may mark VERIFIED/PENDING
+    if not silentNet then
+        if status == "SENT" and not (isOwnHunter or DS.IsCommand() or isTreasurerChar) then return false end
+        if (status == "VERIFIED" or status == "PENDING") and not (DS.IsCommand() or isTreasurerChar) then return false end
+    end
+
+    entry.titheStatus = status
+    entry.titheMethod = method or entry.titheMethod or "MAIL"
+    entry.titheUpdatedAt = DS.Now()
+    entry.titheVerifiedBy = actorName or DS.player.name
+
+    if status == "VERIFIED" then
+        RecordTreasuryLedgerEntry(entry, entry.titheMethod, entry.titheVerifiedBy)
+    end
+
+    if not silentNet then
+        DS.Comm.SendGuild("BNT_TAX", {
+            entry.id,
+            status,
+            entry.titheMethod,
+            entry.titheVerifiedBy,
+            tostring(entry.treasuryGold or 0),
+        })
+    end
+    DS.FireCallback("BOUNTIES_UPDATED")
+    DS.FireCallback("COMMAND_UPDATED")
+    return true
+end
+
+DS.Comm.Register("BNT_TAX", function(fields, sender)
+    if not DS.IsMember() or not DS.db or DS.IsSamePlayer(sender, DS.player.name) then return end
+    local id, status, method, actor = fields[1], fields[2], fields[3] or "MAIL", fields[4] or sender
+    DS.Bounties.SetTitheStatus(id, status, method, actor, true)
+end)
+
 DS.Comm.Register("BNT_SYNC_REQ", function(_, sender)
-    if not DS.IsMember() or not DS.db or not DS.db.bounties or DS.IsSamePlayer(sender, DS.player.name) then return end
+    if not DS.IsMember() or not DS.db or DS.IsSamePlayer(sender, DS.player.name) then return end
     CleanupExpired()
     local activeList = {}
-    for i = 1, #DS.db.bounties do
+    for i = 1, #(DS.db.bounties or {}) do
         local b = DS.db.bounties[i]
         if b and b.kind == "BOUNTY" and b.status == "ACTIVE" then
             activeList[#activeList + 1] = b
             if #activeList >= 6 then break end
         end
     end
-    if #activeList == 0 then return end
+    local kosList = DS.db.kosGuilds or {}
+    if #activeList == 0 and #kosList == 0 then return end
 
     local function SendActiveSnapshot()
         for i = 1, #activeList do
@@ -1530,6 +1924,19 @@ DS.Comm.Register("BNT_SYNC_REQ", function(_, sender)
                 table.concat(hParts, ";"),
                 tostring(b.createdAt or DS.Now()),
             })
+        end
+        for i = 1, math.min(8, #kosList) do
+            local g = kosList[i]
+            if g and g.guild then
+                DS.Comm.SendWhisper(sender, "KOSG_SYNC", {
+                    g.guild,
+                    g.reason or "",
+                    g.addedBy or "",
+                    tostring(g.ts or 0),
+                    tostring(g.kills or 0),
+                    tostring(g.sightings or 0),
+                })
+            end
         end
     end
 

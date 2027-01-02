@@ -131,12 +131,19 @@ function DS.Data.ZoneMatchesSearch(mapID, fallbackName, query)
     return false
 end
 
+local function FoldAccents(s)
+    s = DS.Trim(DS.SafeStr(s, "")):lower()
+    s = s:gsub("á", "a"):gsub("é", "e"):gsub("í", "i"):gsub("ó", "o"):gsub("ú", "u")
+    s = s:gsub("Á", "a"):gsub("É", "e"):gsub("Í", "i"):gsub("Ó", "o"):gsub("Ú", "u")
+    return s
+end
+
 function DS.Data.ResolveBGKey(rawName)
-    local s = DS.Trim(DS.SafeStr(rawName, "")):lower()
-    if s:find("warsong") or s:find("grito de guerra") or s == "wsg" then return "WSG" end
+    local s = FoldAccents(rawName)
+    if s:find("darkspear") or s:find("lanza negra") or s:find("sombrelance") or s:find("dunkelspeer") or s == "dsi" then return "DSI" end
     if s:find("arathi") or s == "ab" then return "AB" end
-    if s:find("darkspear") or s:find("lanza negra") or s == "dsi" then return "DSI" end
     if s:find("alterac") or s == "av" then return "AV" end
+    if s:find("warsong") or s:find("grito de guerra") or s == "wsg" then return "WSG" end
     return "WSG"
 end
 
@@ -179,13 +186,6 @@ function DS.Data.GetRaceName(raceFile)
     local r = DS.Data.RACES[key]
     if r then return DS.GetLang() == "ES" and r.es or r.en end
     return DS.SafeStr(raceFile, "")
-end
-
-local function FoldAccents(s)
-    s = DS.Trim(DS.SafeStr(s, "")):lower()
-    s = s:gsub("á", "a"):gsub("é", "e"):gsub("í", "i"):gsub("ó", "o"):gsub("ú", "u")
-    s = s:gsub("Á", "a"):gsub("É", "e"):gsub("Í", "i"):gsub("Ó", "o"):gsub("Ú", "u")
-    return s
 end
 
 function DS.Data.FindClassToken(label)

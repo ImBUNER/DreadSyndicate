@@ -1467,19 +1467,118 @@ end
 
 local mailBodyRetries = {}
 local mailRetryPending = false
+local mailClosedExplicitly = false
+local mailCleanupTimerPending = false
+local mailDeleteAttempts = {}
+local mailReadSettled = {}
+local mailInFlightKey = nil
+local mailAttachmentWarned = {}
+
+local function IsMailCommandBusy()
+    if _G.C_Mail and type(_G.C_Mail.IsCommandPending) == "function" then
+        local ok, pending = pcall(_G.C_Mail.IsCommandPending)
+        if ok and pending == true then return true end
+    end
+    return false
+end
+
+local function MailHasAttachmentsOrMoney(money, codAmount, itemCount)
+    if DS.IsSecret(money) or DS.SafeNum(money, 0) > 0 then return true end
+    if DS.IsSecret(codAmount) or DS.SafeNum(codAmount, 0) > 0 then return true end
+    if DS.IsSecret(itemCount) then return true end
+    if type(itemCount) == "boolean" then
+        if itemCount then return true end
+    elseif itemCount ~= nil and (tonumber(itemCount) or 0) > 0 then
+        return true
+    end
+    return false
+end
+
+local function CanSafelyAutoDeleteAddonMail(index, money, codAmount, itemCount)
+    if type(_G.DeleteInboxItem) ~= "function" then return false end
+    if MailHasAttachmentsOrMoney(money, codAmount, itemCount) then return false end
+    if type(_G.InboxItemCanDelete) == "function" then
+        local okCan, canDel = pcall(_G.InboxItemCanDelete, index)
+        if okCan and canDel == false then return false end
+    end
+    return true
+end
+
+local function IsExpectedAddonSubject(subjStr, mode)
+    if mode == "WELCOME" then
+        return subjStr:sub(1, 12) == "[DS-WELCOME]"
+    elseif mode == "TAX" then
+        return subjStr:sub(1, 8) == "[DS-TAX]"
+    end
+    return subjStr:sub(1, 9) == "[DS-HIRE]" or subjStr:sub(1, 10) == "[DS-APPLY]"
+end
+
+local function ScheduleAddonMailCleanup(mode, delaySec)
+    if mailCleanupTimerPending or not (_G.C_Timer and _G.C_Timer.After) then return end
+    mailCleanupTimerPending = true
+    _G.C_Timer.After(delaySec or 0.28, function()
+        mailCleanupTimerPending = false
+        mailInFlightKey = nil
+        if mailClosedExplicitly then return end
+        if mode == "WELCOME" then
+            DS.Command.ScanMailboxForWelcomeMail()
+        elseif mode == "TAX" then
+            if DS.Command.ScanMailboxForTreasuryPayments then
+                DS.Command.ScanMailboxForTreasuryPayments()
+            end
+        else
+            DS.Command.ScanMailboxForPortalItems()
+        end
+    end)
+end
+
+local function ExecuteSafeAddonMailDelete(deleteIdx, deleteKey, mode)
+    if not deleteIdx or not deleteKey then return false end
+    if IsMailCommandBusy() then
+        ScheduleAddonMailCleanup(mode, 0.20)
+        return false
+    end
+    if mailInFlightKey and mailInFlightKey == deleteKey then
+        ScheduleAddonMailCleanup(mode, 0.28)
+        return false
+    end
+    local okV, _, _, _, vSubj, vMoney, vCod, _, vItems = pcall(_G.GetInboxHeaderInfo, deleteIdx)
+    local vStr = (okV and vSubj and not DS.IsSecret(vSubj)) and tostring(vSubj) or ""
+    if not IsExpectedAddonSubject(vStr, mode) or not CanSafelyAutoDeleteAddonMail(deleteIdx, vMoney, vCod, vItems) then
+        return false
+    end
+
+    mailDeleteAttempts[deleteKey] = (mailDeleteAttempts[deleteKey] or 0) + 1
+    mailInFlightKey = deleteKey
+    if _G.InboxFrame and _G.InboxFrame.openMailID == deleteIdx then
+        _G.InboxFrame.openMailID = nil
+        if _G.OpenMailFrame and _G.OpenMailFrame.IsShown and _G.OpenMailFrame:IsShown() and _G.HideUIPanel then
+            pcall(_G.HideUIPanel, _G.OpenMailFrame)
+        end
+    end
+    pcall(_G.DeleteInboxItem, deleteIdx)
+    ScheduleAddonMailCleanup(mode, 0.30)
+    return true
+end
 
 function DS.Command.ScanMailboxForPortalItems()
     if not DS.db or not DS.IsCommand() then return 0 end
     if not (_G.GetInboxNumItems and _G.GetInboxHeaderInfo and _G.GetInboxText) then return 0 end
 
     local numItems = DS.SafeNum(_G.GetInboxNumItems(), 0)
-    if numItems <= 0 then return 0 end
+    if numItems <= 0 then
+        mailInFlightKey = nil
+        return 0
+    end
 
     local imported = 0
     local needDelayedRetry = false
+    local deleteIdx, deleteKey = nil, nil
+    local deferDeleteForRead = false
+    local sawInFlight = false
 
     for i = 1, numItems do
-        local okH, _, _, sender, subject = pcall(_G.GetInboxHeaderInfo, i)
+        local okH, _, _, sender, subject, money, codAmount, _, itemCount, wasRead = pcall(_G.GetInboxHeaderInfo, i)
         if okH and subject and not DS.IsSecret(subject) then
             local subjStr = tostring(subject)
             if subjStr:sub(1, 9) == "[DS-HIRE]" or subjStr:sub(1, 10) == "[DS-APPLY]" then
@@ -1503,25 +1602,55 @@ function DS.Command.ScanMailboxForPortalItems()
                         end
                         if cleanSender ~= "" and cleanSender:lower() ~= "unknown" then
                             local reqId = payload[11]
-                            local already = false
+                            local storedInDb = false
                             DS.db.applications = DS.db.applications or {}
                             for j = 1, #DS.db.applications do
-                                if DS.db.applications[j].id == reqId then already = true; break end
+                                if DS.db.applications[j].id == reqId then storedInDb = true; break end
                             end
-                            if not already then
-                                local okRec, _, isNew = DS.Command._ReceivePortalSubmission(payload, cleanSender, "MAIL")
-                                if okRec and isNew ~= false then
-                                    imported = imported + 1
-                                    -- Silent ACK back to sender if they happen to be online right now
-                                    InstallOfflineWhisperFilter()
-                                    silentRetryUntil[cleanSender:lower()] = DS.Now() + 2
-                                    DS.Comm.SendWhisper(cleanSender, "PORTAL_ACK", { reqId or "", DS.player.name })
+                            if not storedInDb then
+                                local okRec, savedId, isNew = DS.Command._ReceivePortalSubmission(payload, cleanSender, "MAIL")
+                                if okRec then
+                                    storedInDb = true
+                                    if isNew ~= false then
+                                        imported = imported + 1
+                                        -- Silent ACK back to sender if they happen to be online right now
+                                        InstallOfflineWhisperFilter()
+                                        silentRetryUntil[cleanSender:lower()] = DS.Now() + 2
+                                        DS.Comm.SendWhisper(cleanSender, "PORTAL_ACK", { savedId or reqId or "", DS.player.name })
 
-                                    local relay = {}
-                                    for k = 1, 11 do relay[k] = payload[k] or "" end
-                                    relay[12] = cleanSender
-                                    relay[13] = payload[13] or ""
-                                    DS.Comm.SendGuild("PORTAL_SYNC", relay)
+                                        local relay = {}
+                                        for k = 1, 11 do relay[k] = payload[k] or "" end
+                                        relay[12] = cleanSender
+                                        relay[13] = payload[13] or ""
+                                        DS.Comm.SendGuild("PORTAL_SYNC", relay)
+                                    end
+                                end
+                            end
+
+                            -- Auto-delete physical WoW mail envelope ONLY after confirming entry is stored in DS.db.applications
+                            if storedInDb and type(_G.DeleteInboxItem) == "function" then
+                                local mKey = tostring(reqId or "") .. "|" .. cleanSender .. "|" .. subjStr
+                                if mailInFlightKey and mailInFlightKey == mKey then
+                                    sawInFlight = true
+                                end
+                                if MailHasAttachmentsOrMoney(money, codAmount, itemCount) then
+                                    if not mailAttachmentWarned[mKey] then
+                                        mailAttachmentWarned[mKey] = true
+                                        DS.Print(DS.T(
+                                            "Solicitud de " .. cleanSender .. " guardada en el addon. El correo trae oro/objetos adjuntos: recógelos y se borrará solo.",
+                                            "Submission from " .. cleanSender .. " saved in addon. Mail has gold/items attached: collect them and it will auto-delete."
+                                        ))
+                                    end
+                                elseif CanSafelyAutoDeleteAddonMail(i, money, codAmount, itemCount) then
+                                    if wasRead == false and not mailReadSettled[mKey] then
+                                        -- GetInboxText just triggered server MarkAsRead; wait 0.25s before DeleteInboxItem
+                                        mailReadSettled[mKey] = true
+                                        deferDeleteForRead = true
+                                    elseif (mailDeleteAttempts[mKey] or 0) < 3 then
+                                        mailReadSettled[mKey] = true
+                                        deleteIdx = i
+                                        deleteKey = mKey
+                                    end
                                 end
                             end
                         end
@@ -1531,11 +1660,17 @@ function DS.Command.ScanMailboxForPortalItems()
         end
     end
 
+    if not sawInFlight then
+        mailInFlightKey = nil
+    end
+
     if needDelayedRetry and not mailRetryPending and _G.C_Timer and _G.C_Timer.After then
         mailRetryPending = true
         _G.C_Timer.After(0.45, function()
             mailRetryPending = false
-            DS.Command.ScanMailboxForPortalItems()
+            if not mailClosedExplicitly then
+                DS.Command.ScanMailboxForPortalItems()
+            end
         end)
     end
 
@@ -1557,6 +1692,13 @@ function DS.Command.ScanMailboxForPortalItems()
             )
         end
     end
+
+    if deleteIdx and deleteKey then
+        ExecuteSafeAddonMailDelete(deleteIdx, deleteKey, "PORTAL")
+    elseif deferDeleteForRead then
+        ScheduleAddonMailCleanup("PORTAL", 0.25)
+    end
+
     return imported
 end
 
@@ -1624,13 +1766,19 @@ function DS.Command.ScanMailboxForWelcomeMail()
     if not (_G.GetInboxNumItems and _G.GetInboxHeaderInfo and _G.GetInboxText) then return false end
 
     local numItems = DS.SafeNum(_G.GetInboxNumItems(), 0)
-    if numItems <= 0 then return false end
+    if numItems <= 0 then
+        mailInFlightKey = nil
+        return false
+    end
 
     local foundWelcome = false
     local needRetry = false
+    local deleteIdx, deleteKey = nil, nil
+    local deferDeleteForRead = false
+    local sawInFlight = false
 
     for i = 1, numItems do
-        local okH, _, _, sender, subject = pcall(_G.GetInboxHeaderInfo, i)
+        local okH, _, _, sender, subject, money, codAmount, _, itemCount, wasRead = pcall(_G.GetInboxHeaderInfo, i)
         if okH and subject and not DS.IsSecret(subject) then
             local subjStr = tostring(subject)
             if subjStr:sub(1, 12) == "[DS-WELCOME]" then
@@ -1686,18 +1834,46 @@ function DS.Command.ScanMailboxForWelcomeMail()
                     end
                     DS.FireCallback("COMMAND_UPDATED")
                     foundWelcome = true
-                    break
+
+                    if DS.char.lastApplication and DS.char.lastApplication.status == "ACCEPTED" and type(_G.DeleteInboxItem) == "function" then
+                        local wKey = "WELCOME|" .. seenKey
+                        if mailInFlightKey and mailInFlightKey == wKey then
+                            sawInFlight = true
+                        end
+                        if CanSafelyAutoDeleteAddonMail(i, money, codAmount, itemCount) then
+                            if wasRead == false and not mailReadSettled[wKey] then
+                                mailReadSettled[wKey] = true
+                                deferDeleteForRead = true
+                            elseif (mailDeleteAttempts[wKey] or 0) < 3 then
+                                mailReadSettled[wKey] = true
+                                deleteIdx = i
+                                deleteKey = wKey
+                            end
+                        end
+                    end
                 end
             end
         end
+    end
+
+    if not sawInFlight then
+        mailInFlightKey = nil
     end
 
     if needRetry and not welcomeRetryPending and _G.C_Timer and _G.C_Timer.After then
         welcomeRetryPending = true
         _G.C_Timer.After(0.45, function()
             welcomeRetryPending = false
-            DS.Command.ScanMailboxForWelcomeMail()
+            if not mailClosedExplicitly then
+                DS.Command.ScanMailboxForWelcomeMail()
+            end
         end)
+    end
+
+    if deleteIdx and deleteKey then
+        ExecuteSafeAddonMailDelete(deleteIdx, deleteKey, "WELCOME")
+    elseif deferDeleteForRead then
+        ScheduleAddonMailCleanup("WELCOME", 0.25)
     end
 
     return foundWelcome
@@ -1741,7 +1917,429 @@ function DS.Command.ProcessAccountWelcomeOutbox()
     return false
 end
 
--- Floating helper bar on WoW's Mailbox (External Outbox OR Officer Discord Welcome Queue)
+-- ============================================================================
+-- 30% Syndicate Treasury Tithe Mail/Trade Verification & Synced Recruitment
+-- ============================================================================
+
+local preparedTitheMail = nil
+local observedTaxInbox = {} -- [bountyId] = { sender, gold, copper, sawMoney = true }
+local activeTradeWatch = { partner = "", myCopper = 0, theirCopper = 0, pAcc = 0, tAcc = 0 }
+local lastSetSendMailCopper = nil
+
+function DS.Command.IsTreasurerOrCommand()
+    if not DS.db then return false end
+    if DS.IsCommand() then return true end
+    local treasurer = (DS.db.config and DS.db.config.treasurer) or "Indulgencio Diezmos"
+    return treasurer ~= "" and DS.IsSamePlayer(DS.player.name, treasurer)
+end
+
+local function GetCurrentSendMailCopper()
+    if lastSetSendMailCopper ~= nil then
+        return lastSetSendMailCopper
+    end
+    if _G.GetSendMailMoney then
+        local ok, c = pcall(_G.GetSendMailMoney)
+        if ok and tonumber(c) and tonumber(c) > 0 then return tonumber(c) end
+    end
+    if _G.MoneyInputFrame_GetCopper and _G.SendMailMoney then
+        local ok, c = pcall(_G.MoneyInputFrame_GetCopper, _G.SendMailMoney)
+        if ok and tonumber(c) and tonumber(c) > 0 then return tonumber(c) end
+    end
+    return preparedTitheMail and preparedTitheMail.copper or 0
+end
+
+function DS.Command.FillTreasuryTitheMail(bountyId)
+    if not DS.db or not DS.Bounties or not DS.Bounties.GetPendingTithesForHunter then
+        return false, "NO_DATA"
+    end
+    if not (_G.MailFrame and _G.MailFrame:IsShown()) then
+        return false, "MAIL_CLOSED"
+    end
+    local pending = DS.Bounties.GetPendingTithesForHunter(DS.player.name)
+    local entry = nil
+    if bountyId and bountyId ~= "" then
+        for i = 1, #pending do
+            if pending[i].id == bountyId then entry = pending[i]; break end
+        end
+    else
+        entry = pending[1]
+    end
+    if not entry then return false, "NO_PENDING_TITHE" end
+
+    local treasurer = DS.NormalizeName((DS.db.config and DS.db.config.treasurer) or "Indulgencio Diezmos")
+    local goldAmt = math.max(1, math.floor(tonumber(entry.treasuryGold) or 0))
+    local copper = goldAmt * 10000
+    local isES = (DS.GetLang() == "ES")
+    local subject = SanitizeMailField("[DS-TAX] " .. (entry.target or "Contrato"), 60)
+    local body = table.concat({
+        "DREAD SYNDICATE",
+        isES and "Comisión de Tesorería (30%)" or "Syndicate Treasury Tithe (30%)",
+        "",
+        (isES and "Cazador: " or "Hunter: ") .. (DS.player.name or ""),
+        (isES and "Contrato: " or "Contract: ") .. (entry.target or ""),
+        (isES and "Diezmo: " or "Tithe: ") .. tostring(goldAmt) .. "g",
+        "Ref: " .. tostring(entry.id or ""),
+    }, "\n")
+
+    local function ApplyTitheFields()
+        if _G.SendMailNameEditBox and _G.SendMailNameEditBox.SetText then
+            pcall(_G.SendMailNameEditBox.SetText, _G.SendMailNameEditBox, treasurer)
+        end
+        if _G.SendMailSubjectEditBox and _G.SendMailSubjectEditBox.SetText then
+            pcall(_G.SendMailSubjectEditBox.SetText, _G.SendMailSubjectEditBox, subject)
+        end
+        local bodyBox = _G.SendMailBodyEditBox
+            or _G.MailEditBox
+            or (_G.SendMailScrollFrame and _G.SendMailScrollFrame.GetScrollChild and _G.SendMailScrollFrame:GetScrollChild())
+        if bodyBox and bodyBox.SetText then
+            pcall(bodyBox.SetText, bodyBox, body)
+        end
+        if _G.SendMailRadioButton_OnClick then
+            pcall(_G.SendMailRadioButton_OnClick, 1)
+        end
+        if _G.MoneyInputFrame_SetCopper and _G.SendMailMoney then
+            pcall(_G.MoneyInputFrame_SetCopper, _G.SendMailMoney, copper)
+        end
+        if _G.SetSendMailMoney then
+            pcall(_G.SetSendMailMoney, copper)
+        end
+        if _G.SendMailFrame_CanSend then
+            pcall(_G.SendMailFrame_CanSend)
+        end
+    end
+
+    if _G.MailFrameTab_OnClick then
+        pcall(_G.MailFrameTab_OnClick, nil, 2)
+    end
+    ApplyTitheFields()
+    if _G.C_Timer and _G.C_Timer.After then
+        _G.C_Timer.After(0.05, ApplyTitheFields)
+    end
+
+    preparedTitheMail = {
+        bountyId = entry.id,
+        recipient = treasurer,
+        subject = subject,
+        gold = goldAmt,
+        copper = copper,
+    }
+    return true, treasurer, goldAmt, entry.id
+end
+
+local function MatchBountyForTaxMail(subjStr, rawBody, cleanSender, copperAmt)
+    if not DS.db or not DS.db.bounties then return nil end
+    local refId = rawBody:match("[Rr][Ee][Ff]:%s*([%w_%-]+)")
+    if refId and refId ~= "" then
+        for i = 1, #DS.db.bounties do
+            if DS.db.bounties[i].id == refId then return DS.db.bounties[i] end
+        end
+    end
+    local targetHint = DS.Trim(subjStr:sub(9)):lower()
+    for i = 1, #DS.db.bounties do
+        local b = DS.db.bounties[i]
+        if b and b.kind == "BOUNTY" and b.status == "EXECUTED" and b.titheStatus ~= "VERIFIED" then
+            local matchHunter = (cleanSender ~= "") and DS.IsSamePlayer(b.executedBy or "", cleanSender)
+            local matchTarget = (targetHint ~= "") and (b.target or ""):lower():find(targetHint, 1, true)
+            local expCopper = (tonumber(b.treasuryGold) or 0) * 10000
+            if (matchHunter and matchTarget) or (matchHunter and copperAmt > 0 and copperAmt >= expCopper) then
+                return b
+            end
+        end
+    end
+    return nil
+end
+
+function DS.Command.ScanMailboxForTreasuryPayments()
+    if not DS.db or not DS.Command.IsTreasurerOrCommand() then return 0 end
+    if not (_G.GetInboxNumItems and _G.GetInboxHeaderInfo and _G.GetInboxText) then return 0 end
+
+    local numItems = DS.SafeNum(_G.GetInboxNumItems(), 0)
+    local verifiedNow = 0
+    local stillInInboxWithGold = {}
+    local deleteIdx, deleteKey = nil, nil
+    local deferDeleteForRead = false
+
+    for i = 1, numItems do
+        local okH, _, _, sender, subject, money, codAmount, _, itemCount, wasRead = pcall(_G.GetInboxHeaderInfo, i)
+        if okH and subject and not DS.IsSecret(subject) then
+            local subjStr = tostring(subject)
+            if subjStr:sub(1, 8) == "[DS-TAX]" and DS.SafeNum(codAmount, 0) == 0 then
+                local cleanSender = DS.NormalizeName(DS.SafeStr(sender, ""))
+                local okT, bodyText = pcall(_G.GetInboxText, i)
+                local rawBody = (okT and bodyText and not DS.IsSecret(bodyText)) and tostring(bodyText) or ""
+                local copper = DS.SafeNum(money, 0)
+                local b = MatchBountyForTaxMail(subjStr, rawBody, cleanSender, copper)
+
+                if b then
+                    local reqCopper = math.max(10000, (tonumber(b.treasuryGold) or 1) * 10000)
+                    if copper > 0 then
+                        stillInInboxWithGold[b.id] = true
+                        if copper >= reqCopper and not observedTaxInbox[b.id] then
+                            observedTaxInbox[b.id] = {
+                                sender = cleanSender ~= "" and cleanSender or (b.executedBy or ""),
+                                gold = math.floor(copper / 10000),
+                                copper = copper,
+                                sawMoney = true,
+                            }
+                            DS.Print("|cFFF0C759" .. DS.T(
+                                "Tesorería: recibido diezmo de " .. math.floor(copper / 10000) .. "g de " .. (cleanSender ~= "" and cleanSender or b.executedBy or "") .. " — recoge el oro del correo para verificarlo automáticamente.",
+                                "Treasury: received " .. math.floor(copper / 10000) .. "g tithe from " .. (cleanSender ~= "" and cleanSender or b.executedBy or "") .. " — loot the mail gold to auto-verify."
+                            ) .. "|r")
+                        end
+                    else
+                        -- Empty [DS-TAX] envelope: ONLY auto-verify if our mailbox observed the full gold attached first!
+                        local obs = observedTaxInbox[b.id]
+                        if obs and obs.sawMoney then
+                            observedTaxInbox[b.id] = nil
+                            if b.titheStatus ~= "VERIFIED" and DS.Bounties and DS.Bounties.SetTitheStatus then
+                                DS.Bounties.SetTitheStatus(b.id, "VERIFIED", "MAIL", DS.player.name)
+                                verifiedNow = verifiedNow + 1
+                                DS.Print("|cFF4ADE80" .. DS.T(
+                                    "Tesorería verificada automáticamente: " .. tostring(b.treasuryGold or 0) .. "g de " .. tostring(b.executedBy or cleanSender) .. " (Contrato: " .. tostring(b.target or "") .. ").",
+                                    "Treasury tithe auto-verified: " .. tostring(b.treasuryGold or 0) .. "g from " .. tostring(b.executedBy or cleanSender) .. " (Contract: " .. tostring(b.target or "") .. ")."
+                                ) .. "|r")
+                            end
+                        end
+                        if b.titheStatus == "VERIFIED" and CanSafelyAutoDeleteAddonMail(i, money, codAmount, itemCount) then
+                            local tKey = "TAX|" .. tostring(b.id) .. "|" .. subjStr
+                            if wasRead == false and not mailReadSettled[tKey] then
+                                mailReadSettled[tKey] = true
+                                deferDeleteForRead = true
+                            elseif (mailDeleteAttempts[tKey] or 0) < 3 then
+                                mailReadSettled[tKey] = true
+                                deleteIdx = i
+                                deleteKey = tKey
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Also handle AutoLootMailItem where WoW deletes the [DS-TAX] letter immediately upon looting its gold!
+    for bountyId, obs in pairs(observedTaxInbox) do
+        if obs and obs.sawMoney and not stillInInboxWithGold[bountyId] then
+            observedTaxInbox[bountyId] = nil
+            if DS.Bounties and DS.Bounties.SetTitheStatus then
+                for i = 1, #(DS.db.bounties or {}) do
+                    local b = DS.db.bounties[i]
+                    if b and b.id == bountyId and b.titheStatus ~= "VERIFIED" then
+                        DS.Bounties.SetTitheStatus(b.id, "VERIFIED", "MAIL", DS.player.name)
+                        verifiedNow = verifiedNow + 1
+                        DS.Print("|cFF4ADE80" .. DS.T(
+                            "Tesorería verificada automáticamente: " .. tostring(b.treasuryGold or obs.gold or 0) .. "g de " .. tostring(b.executedBy or obs.sender) .. " (Contrato: " .. tostring(b.target or "") .. ").",
+                            "Treasury tithe auto-verified: " .. tostring(b.treasuryGold or obs.gold or 0) .. "g from " .. tostring(b.executedBy or obs.sender) .. " (Contract: " .. tostring(b.target or "") .. ")."
+                        ) .. "|r")
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    if deleteIdx and deleteKey then
+        ExecuteSafeAddonMailDelete(deleteIdx, deleteKey, "TAX")
+    elseif deferDeleteForRead then
+        ScheduleAddonMailCleanup("TAX", 0.25)
+    end
+
+    return verifiedNow
+end
+
+-- Face-to-face Trade Tithe Auto-Verification between Hunter and Official Treasurer / Command
+local tradeFrameEvt = _G.CreateFrame("Frame")
+pcall(tradeFrameEvt.RegisterEvent, tradeFrameEvt, "TRADE_SHOW")
+pcall(tradeFrameEvt.RegisterEvent, tradeFrameEvt, "TRADE_MONEY_CHANGED")
+pcall(tradeFrameEvt.RegisterEvent, tradeFrameEvt, "TRADE_ACCEPT_UPDATE")
+pcall(tradeFrameEvt.RegisterEvent, tradeFrameEvt, "TRADE_CLOSED")
+tradeFrameEvt:SetScript("OnEvent", function(_, event, arg1, arg2)
+    if not DS.db or not DS.Bounties then return end
+    if event == "TRADE_SHOW" then
+        local npc = _G.UnitName and DS.GetUnitFullName("NPC") or ""
+        activeTradeWatch = { partner = DS.NormalizeName(npc), myCopper = 0, theirCopper = 0, pAcc = 0, tAcc = 0 }
+    elseif event == "TRADE_MONEY_CHANGED" then
+        activeTradeWatch.myCopper = _G.GetPlayerTradeMoney and DS.SafeNum(_G.GetPlayerTradeMoney(), 0) or activeTradeWatch.myCopper
+        activeTradeWatch.theirCopper = _G.GetTargetTradeMoney and DS.SafeNum(_G.GetTargetTradeMoney(), 0) or activeTradeWatch.theirCopper
+    elseif event == "TRADE_ACCEPT_UPDATE" then
+        activeTradeWatch.myCopper = _G.GetPlayerTradeMoney and DS.SafeNum(_G.GetPlayerTradeMoney(), activeTradeWatch.myCopper) or activeTradeWatch.myCopper
+        activeTradeWatch.theirCopper = _G.GetTargetTradeMoney and DS.SafeNum(_G.GetTargetTradeMoney(), activeTradeWatch.theirCopper) or activeTradeWatch.theirCopper
+        activeTradeWatch.pAcc = DS.SafeNum(arg1, 0)
+        activeTradeWatch.tAcc = DS.SafeNum(arg2, 0)
+    elseif event == "TRADE_CLOSED" then
+        if activeTradeWatch.pAcc == 1 and activeTradeWatch.tAcc == 1 and activeTradeWatch.partner ~= "" then
+            -- Treasurer/Command receiving gold from Hunter in trade
+            if DS.Command.IsTreasurerOrCommand() and activeTradeWatch.theirCopper >= 10000 then
+                local recGold = math.floor(activeTradeWatch.theirCopper / 10000)
+                for i = 1, #(DS.db.bounties or {}) do
+                    local b = DS.db.bounties[i]
+                    if b and b.kind == "BOUNTY" and b.status == "EXECUTED" and b.titheStatus ~= "VERIFIED"
+                        and DS.IsSamePlayer(b.executedBy or "", activeTradeWatch.partner)
+                        and recGold >= (tonumber(b.treasuryGold) or 1) then
+                        DS.Bounties.SetTitheStatus(b.id, "VERIFIED", "TRADE", DS.player.name)
+                        DS.Print("|cFF4ADE80" .. DS.T(
+                            "Tesorería verificada en mano (Comercio): " .. tostring(b.treasuryGold) .. "g de " .. activeTradeWatch.partner .. ".",
+                            "Treasury verified via Trade: " .. tostring(b.treasuryGold) .. "g from " .. activeTradeWatch.partner .. "."
+                        ) .. "|r")
+                        break
+                    end
+                end
+            end
+        end
+        activeTradeWatch = { partner = "", myCopper = 0, theirCopper = 0, pAcc = 0, tAcc = 0 }
+    end
+end)
+
+-- ============================================================================
+-- 1-Click Synced Officer Recruitment (Guild Herald pattern — Zero Double-Spam)
+-- ============================================================================
+
+local CAPITAL_MAP_IDS = { [1454] = true, [1456] = true, [1458] = true, [1453] = true, [1455] = true, [1457] = true }
+
+function DS.Command.GetRecruitZoneKey(channelPref)
+    local pref = (channelPref or (DS.db and DS.db.config and DS.db.config.recruitChannel) or "TRADE"):upper()
+    local mapID, _, _, zoneText = DS.Data.GetCurrentPlayerLocation()
+    if pref == "TRADE" or CAPITAL_MAP_IDS[mapID] then
+        return "CITIES_" .. pref
+    end
+    if mapID and mapID > 0 then
+        return "MAP_" .. tostring(mapID) .. "_" .. pref
+    end
+    return "ZONE_" .. DS.Trim(DS.SafeStr(zoneText, "WORLD")):upper() .. "_" .. pref
+end
+
+function DS.Command.FindPublicChannelNumber(channelPref)
+    if type(_G.GetChannelList) ~= "function" then return 0, "" end
+    local pref = (channelPref or "TRADE"):upper()
+    local raw = { _G.GetChannelList() }
+    if #raw == 0 then return 0, "" end
+
+    -- Detect 3-tuple (id, name, disabled) vs 2-tuple (id, name) stride
+    local stride = (type(raw[3]) == "boolean") and 3 or 2
+    local fallbackId, fallbackName = 0, ""
+    for i = 1, #raw, stride do
+        local id = DS.SafeNum(raw[i], 0)
+        local cname = DS.Trim(DS.SafeStr(raw[i + 1], ""))
+        local disabled = (stride == 3) and DS.SafeBool(raw[i + 2], false) or false
+        if id > 0 and cname ~= "" and not disabled then
+            local low = cname:lower()
+            if pref == "TRADE" and (low:find("comercio", 1, true) or low:find("trade", 1, true)) then
+                return id, cname
+            elseif pref == "GENERAL" and low:find("general", 1, true) then
+                return id, cname
+            elseif fallbackId == 0 and (low:find("general", 1, true) or low:find("comercio", 1, true) or low:find("trade", 1, true)) then
+                fallbackId, fallbackName = id, cname
+            end
+        end
+    end
+    return fallbackId, fallbackName
+end
+
+function DS.Command.GetRecruitCooldownStatus(channelPref)
+    if not DS.db then return 0, "", "" end
+    DS.db.recruitCooldowns = DS.db.recruitCooldowns or {}
+    local zKey = DS.Command.GetRecruitZoneKey(channelPref)
+    local rec = DS.db.recruitCooldowns[zKey]
+    if not rec then return 0, "", "" end
+    local cdSec = math.max(60, tonumber(rec.cdSec) or 900)
+    local elapsed = DS.Now() - (tonumber(rec.ts) or 0)
+    if elapsed < cdSec then
+        return math.max(1, cdSec - elapsed), rec.officer or "", rec.channel or ""
+    end
+    return 0, "", ""
+end
+
+function DS.Command.PostRecruitmentMessage(customMsg, channelPref, langOverride)
+    if not DS.IsCommand() or not DS.db then return false, "NO_PERM" end
+    if DS.Combat and DS.Combat.IsOpenWorld and not DS.Combat.IsOpenWorld() then
+        return false, "IN_INSTANCE"
+    end
+    if _G.InCombatLockdown and DS.SafeBool(_G.InCombatLockdown(), false) then
+        return false, "IN_COMBAT"
+    end
+
+    local pref = (channelPref or DS.db.config.recruitChannel or "TRADE"):upper()
+    local remSec, lastOfficer = DS.Command.GetRecruitCooldownStatus(pref)
+    if remSec > 0 then
+        return false, "COOLDOWN", remSec, lastOfficer
+    end
+
+    local useLang = (langOverride or DS.db.config.recruitLang or DS.GetLang()):upper()
+    local msg = DS.Trim(DS.SafeStr(customMsg, ""))
+    if msg == "" then
+        msg = (useLang == "EN") and DS.db.config.recruitMsgEN or DS.db.config.recruitMsgES
+    end
+    msg = DS.Trim(DS.SafeStr(msg, "")):gsub("[\r\n]+", " ")
+    if msg == "" then return false, "EMPTY_MSG" end
+    if #msg > 255 then msg = msg:sub(1, 255) end
+
+    if useLang == "EN" then
+        DS.db.config.recruitMsgEN = msg
+    else
+        DS.db.config.recruitMsgES = msg
+    end
+    DS.db.config.recruitChannel = pref
+    DS.db.config.recruitLang = useLang
+
+    local chanId, chanName = DS.Command.FindPublicChannelNumber(pref)
+    if chanId <= 0 then
+        return false, "NO_CHANNEL"
+    end
+
+    local sendFn = (_G.C_ChatInfo and _G.C_ChatInfo.SendChatMessage) or _G.SendChatMessage
+    if type(sendFn) ~= "function" then
+        return false, "NO_SEND_API"
+    end
+    local okSend = pcall(sendFn, msg, "CHANNEL", nil, chanId)
+    if not okSend then
+        return false, "SEND_FAILED"
+    end
+
+    local cdMin = math.max(10, math.min(60, tonumber(DS.db.config.recruitCooldownMin) or 15))
+    local cdSec = cdMin * 60
+    local zKey = DS.Command.GetRecruitZoneKey(pref)
+    local now = DS.Now()
+    DS.db.recruitCooldowns = DS.db.recruitCooldowns or {}
+    DS.db.recruitCooldowns[zKey] = {
+        officer = DS.player.name,
+        ts = now,
+        cdSec = cdSec,
+        channel = chanName ~= "" and chanName or pref,
+    }
+    DS.Comm.SendGuild("RECRUIT_CD", {
+        zKey,
+        DS.player.name,
+        tostring(now),
+        tostring(cdSec),
+        chanName ~= "" and chanName or pref,
+    })
+    DS.Print("|cFF4ADE80" .. DS.T(
+        "Anuncio de reclutamiento publicado en [" .. tostring(chanId) .. ". " .. (chanName ~= "" and chanName or pref) .. "] · Enfriamiento de oficiales: " .. cdMin .. " min.",
+        "Recruitment message posted in [" .. tostring(chanId) .. ". " .. (chanName ~= "" and chanName or pref) .. "] · Shared officer cooldown: " .. cdMin .. " min."
+    ) .. "|r")
+    DS.FireCallback("COMMAND_UPDATED")
+    return true, chanId, chanName
+end
+
+DS.Comm.Register("RECRUIT_CD", function(fields, sender)
+    if not DS.IsMember() or not DS.db or DS.IsSamePlayer(sender, DS.player.name) then return end
+    local zKey = DS.SafeStr(fields[1], "")
+    if zKey == "" then return end
+    local officer = DS.NormalizeName(fields[2] or sender)
+    local ts = tonumber(fields[3]) or DS.Now()
+    local cdSec = math.max(60, tonumber(fields[4]) or 900)
+    local chan = DS.SafeStr(fields[5], "")
+    DS.db.recruitCooldowns = DS.db.recruitCooldowns or {}
+    DS.db.recruitCooldowns[zKey] = {
+        officer = officer,
+        ts = ts,
+        cdSec = cdSec,
+        channel = chan,
+    }
+    DS.FireCallback("COMMAND_UPDATED")
+end)
+
+-- Floating helper bar on WoW's Mailbox (Officer Discord Welcome Queue | Hunter 30% Tithe | External Outbox)
 local mailHelperBar = nil
 local function UpdateMailboxHelperBar()
     if not (_G.MailFrame and _G.MailFrame:IsShown()) then
@@ -1754,8 +2352,13 @@ local function UpdateMailboxHelperBar()
     end
 
     local isCmdWelcome = DS.IsCommand() and DS.db.welcomeOutbox and #DS.db.welcomeOutbox > 0
+    local pendingTithes, totalTitheGold = {}, 0
+    if DS.IsMember() and DS.Bounties and DS.Bounties.GetPendingTithesForHunter then
+        pendingTithes, totalTitheGold = DS.Bounties.GetPendingTithesForHunter(DS.player.name)
+    end
+    local isMemberTithe = (not isCmdWelcome) and DS.IsMember() and #pendingTithes > 0
     local isExtOutbox = (not DS.IsMember()) and DS.db.outbox and #DS.db.outbox > 0
-    if not isCmdWelcome and not isExtOutbox then
+    if not isCmdWelcome and not isMemberTithe and not isExtOutbox then
         if mailHelperBar then mailHelperBar:Hide() end
         return
     end
@@ -1773,6 +2376,14 @@ local function UpdateMailboxHelperBar()
                     DS.Print(DS.T(
                         "Correo con invitación a Discord rellenado para " .. dest .. " — pulsa 'Enviar' en el buzón.",
                         "Discord welcome mail pre-filled for " .. dest .. " — click 'Send' in the mailbox."
+                    ))
+                end
+            elseif mailHelperBar._mode == "TITHE" then
+                local ok, dest, gAmt = DS.Command.FillTreasuryTitheMail()
+                if ok then
+                    DS.Print(DS.T(
+                        "Diezmo del 30% (" .. tostring(gAmt) .. "g) preparado para " .. dest .. " — revisa el oro y pulsa 'Enviar'.",
+                        "30% Treasury tithe (" .. tostring(gAmt) .. "g) prepared for " .. dest .. " — verify gold and click 'Send'."
                     ))
                 end
             else
@@ -1802,6 +2413,18 @@ local function UpdateMailboxHelperBar()
                 mailHelperBar.btn:SetLabel(DS.T("Rellenar Discord", "Fill Discord"))
             end
             mailHelperBar.lbl:SetText(string.format("DS (%d) · Discord -> %s", n, dest))
+        elseif isMemberTithe then
+            mailHelperBar._mode = "TITHE"
+            local top = pendingTithes[1]
+            local dest = (DS.db.config and DS.db.config.treasurer) or "Indulgencio Diezmos"
+            DS.UI.ApplyBackdrop(mailHelperBar, DS.COLORS.OBSIDIAN_CARD, DS.COLORS.GOLD, 1)
+            mailHelperBar.btn._baseBg = DS.COLORS.CRIMSON
+            mailHelperBar.btn._baseBd = DS.COLORS.GOLD_BRIGHT
+            DS.UI.ApplyBackdrop(mailHelperBar.btn, DS.COLORS.CRIMSON, DS.COLORS.GOLD_BRIGHT, 1)
+            if mailHelperBar.btn.SetLabel then
+                mailHelperBar.btn:SetLabel(DS.T("Preparar 30%", "Prepare 30%"))
+            end
+            mailHelperBar.lbl:SetText(string.format("DS (%d) · %dg -> %s", #pendingTithes, tonumber(top.treasuryGold) or totalTitheGold, dest))
         else
             mailHelperBar._mode = "OUTBOX"
             local n = #DS.db.outbox
@@ -1824,6 +2447,7 @@ local function UpdateMailboxHelperBar()
 end
 
 DS.RegisterCallback("OUTBOX_UPDATED", UpdateMailboxHelperBar)
+DS.RegisterCallback("BOUNTIES_UPDATED", UpdateMailboxHelperBar)
 
 DS.RegisterCallback("LANG_CHANGED", function()
     UpdateMailboxHelperBar()
@@ -1839,6 +2463,8 @@ DS.RegisterCallback("LANG_CHANGED", function()
             if DS.db.welcomeOutbox[i].mailFilled then targetId = DS.db.welcomeOutbox[i].id; break end
         end
         DS.Command.FillWelcomeMailFromQueue(targetId)
+    elseif curSubj:sub(1, 8) == "[DS-TAX]" and preparedTitheMail and preparedTitheMail.bountyId then
+        DS.Command.FillTreasuryTitheMail(preparedTitheMail.bountyId)
     elseif (curSubj:sub(1, 10) == "[DS-APPLY]" or curSubj:sub(1, 9) == "[DS-HIRE]")
         and not DS.IsMember() and DS.db.outbox and #DS.db.outbox > 0 then
         local targetId = nil
@@ -1855,24 +2481,64 @@ mailFrameEvt:RegisterEvent("MAIL_INBOX_UPDATE")
 mailFrameEvt:RegisterEvent("MAIL_CLOSED")
 mailFrameEvt:SetScript("OnEvent", function(_, event)
     if event == "MAIL_CLOSED" then
+        mailClosedExplicitly = true
         mailBodyRetries = {}
+        mailDeleteAttempts = {}
+        mailReadSettled = {}
+        mailInFlightKey = nil
+        mailAttachmentWarned = {}
+        preparedTitheMail = nil
+        observedTaxInbox = {}
         if mailHelperBar then mailHelperBar:Hide() end
         return
     end
+    mailClosedExplicitly = false
     if DS.IsCommand() then
         DS.Command.ScanMailboxForPortalItems()
-        UpdateMailboxHelperBar()
     elseif not DS.IsMember() then
         DS.Command.ScanMailboxForWelcomeMail()
-        UpdateMailboxHelperBar()
     end
+    if DS.Command.IsTreasurerOrCommand() then
+        DS.Command.ScanMailboxForTreasuryPayments()
+    end
+    UpdateMailboxHelperBar()
 end)
 
--- Remove mail-filled outbox / welcomeOutbox item once player actually clicks WoW's SendMail
+-- Remove mail-filled outbox / welcomeOutbox / [DS-TAX] item once player actually clicks WoW's SendMail
 if _G.hooksecurefunc then
+    pcall(_G.hooksecurefunc, "SetSendMailMoney", function(copper)
+        if tonumber(copper) then
+            lastSetSendMailCopper = tonumber(copper)
+        end
+    end)
+
     pcall(_G.hooksecurefunc, "SendMail", function(recipient, subject)
         if not DS.db then return end
         local subj = DS.SafeStr(subject, "")
+
+        if subj:sub(1, 8) == "[DS-TAX]" and DS.Bounties and DS.Bounties.SetTitheStatus then
+            local treasurer = (DS.db.config and DS.db.config.treasurer) or "Indulgencio Diezmos"
+            local recClean = DS.NormalizeName(recipient or "")
+            if preparedTitheMail and preparedTitheMail.bountyId and DS.IsSamePlayer(recClean, treasurer) then
+                local sentCopper = GetCurrentSendMailCopper()
+                lastSetSendMailCopper = nil
+                if sentCopper >= (preparedTitheMail.copper or 10000) then
+                    local bId = preparedTitheMail.bountyId
+                    local gAmt = preparedTitheMail.gold or 0
+                    preparedTitheMail = nil
+                    DS.Bounties.SetTitheStatus(bId, "SENT", "MAIL", DS.player.name)
+                    UpdateMailboxHelperBar()
+                    DS.Print("|cFF4ADE80" .. DS.T(
+                        "¡Diezmo del 30% (" .. tostring(gAmt) .. "g) enviado por correo a " .. treasurer .. "!",
+                        "30% Treasury tithe (" .. tostring(gAmt) .. "g) mailed to " .. treasurer .. "!"
+                    ) .. "|r")
+                end
+            else
+                lastSetSendMailCopper = nil
+            end
+            return
+        end
+        lastSetSendMailCopper = nil
 
         if subj:sub(1, 12) == "[DS-WELCOME]" and DS.db.welcomeOutbox and #DS.db.welcomeOutbox > 0 then
             for i = #DS.db.welcomeOutbox, 1, -1 do

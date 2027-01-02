@@ -209,7 +209,15 @@ end
 local function CheckBGState()
     if IsInBattleground() then
         if not activeBG then
-            local zone = _G.GetRealZoneText and DS.SafeStr(_G.GetRealZoneText(), "Warsong Gulch") or "Warsong Gulch"
+            local zone = ""
+            if _G.GetInstanceInfo then
+                local okI, instName = pcall(_G.GetInstanceInfo)
+                if okI then zone = DS.Trim(DS.SafeStr(instName, "")) end
+            end
+            if zone == "" and _G.GetRealZoneText then
+                zone = DS.Trim(DS.SafeStr(_G.GetRealZoneText(), ""))
+            end
+            if zone == "" then zone = "Warsong Gulch" end
             activeBG = {
                 bgKey = DS.Data.ResolveBGKey(zone),
                 bgName = zone,
