@@ -17,14 +17,54 @@ local lastDeathAt = 0
 local deathLocked = false  -- Prevents double PLAYER_DEAD (e.g. on spirit release) until PLAYER_ALIVE / PLAYER_UNGHOST
 local lastLifetimeHK = 0
 local lastHonorGainAt = 0
+local lastPlayerActionAt = 0
 local duelGraceUntil = 0
 local inCombat = false
+local teammateKilledGUID = {} -- [guid] = timestamp (prevents crediting kills landed by party/raid teammates)
+local teammateKilledName = {} -- [lowerName] = timestamp
 
 -- Active local multi-kill streak state (45s window, extended to 60s if still in PvP combat)
 local streakState = {
     count = 0,
     lastKillAt = 0,
 }
+
+local function WasTeammateKill(info)
+    if not info then return false end
+    local now = DS.Now()
+    if info.guid and info.guid ~= "" and teammateKilledGUID[info.guid] and (now - teammateKilledGUID[info.guid]) <= 8 then
+        return true
+    end
+    local low = DS.NormalizeName(info.name or ""):lower()
+    if low ~= "" and teammateKilledName[low] and (now - teammateKilledName[low]) <= 8 then
+        return true
+    end
+    return false
+end
+
+local function IsGroupTeammateGUID(guid)
+    if not guid or guid == "" or not _G.UnitGUID then return false end
+    local inRaid = _G.IsInRaid and DS.SafeBool(_G.IsInRaid(), false) or false
+    if inRaid then
+        for i = 1, 40 do
+            local u = "raid" .. i
+            if not (_G.UnitIsUnit and DS.SafeBool(_G.UnitIsUnit(u, "player"), false)) then
+                local g = DS.SafeStr(_G.UnitGUID(u), "")
+                if g ~= "" and g == guid then return true end
+                local pg = DS.SafeStr(_G.UnitGUID("raidpet" .. i), "")
+                if pg ~= "" and pg == guid then return true end
+            end
+        end
+    else
+        for i = 1, 4 do
+            local g = DS.SafeStr(_G.UnitGUID("party" .. i), "")
+            if g ~= "" and g == guid then return true end
+            local pg = DS.SafeStr(_G.UnitGUID("partypet" .. i), "")
+            if pg ~= "" and pg == guid then return true end
+        end
+    end
+    return false
+end
 
 local function PruneEnemyMetaCache(now)
     if enemyMetaCount < ENEMY_CACHE_MAX then return end
@@ -189,6 +229,10 @@ function DS.Combat.InspectUnit(unit, markEngaged)
     local isDead = _G.UnitIsDeadOrGhost and DS.SafeBool(_G.UnitIsDeadOrGhost(unit), false) or false
     local isFeign = _G.UnitIsFeignDeath and DS.SafeBool(_G.UnitIsFeignDeath(unit), false) or false
 
+    -- Only the player's own "target" may ever be stamped engagedAt (never party1target, mouseover, or nameplates!)
+    local canEngage = (markEngaged == true) and (unit == "target")
+    local isTargetingMe = (_G.UnitIsUnit and DS.SafeBool(_G.UnitIsUnit(unit .. "target", "player"), false)) or false
+
     -- Always populate persistent in-memory GUID/Name cache so kills/deaths retain class, race & level
     CacheEnemyMeta(name, guid, classFile, raceFile, level, isTrivial)
 
@@ -204,7 +248,8 @@ function DS.Combat.InspectUnit(unit, markEngaged)
             isTrivial = isTrivial,
             faction = unitFaction,
             lastSeen = now,
-            engagedAt = markEngaged and now or 0,
+            engagedAt = canEngage and now or 0,
+            targetedMeAt = isTargetingMe and now or 0,
             wasAlive = not isDead,
             deadReportedAt = 0,
         }
@@ -216,7 +261,8 @@ function DS.Combat.InspectUnit(unit, markEngaged)
         if raceFile ~= "" then info.race = raceFile end
         if level > 0 then info.level = level end
         info.isTrivial = isTrivial
-        if markEngaged then info.engagedAt = now end
+        if canEngage then info.engagedAt = now end
+        if isTargetingMe then info.targetedMeAt = now end
     end
 
     -- Spot active bounty/vendetta target automatically (only while alive)
@@ -224,10 +270,12 @@ function DS.Combat.InspectUnit(unit, markEngaged)
         DS.Bounties.OnTargetSpotted(name, classFile, level, raceFile)
     end
 
-    -- Detect alive -> dead transition on engaged hostile player (Feign Death safe)
+    -- Detect alive -> dead transition ONLY when SOLO (in groups, PARTY_KILL strictly verifies who landed the killing blow)
     if isDead and not isFeign and info.wasAlive and (now - (info.engagedAt or 0)) <= 15 then
         info.wasAlive = false
-        DS.Combat.RecordOpenWorldKill(info)
+        if DS.Combat.GetGroupMode() == "SOLO" and not WasTeammateKill(info) then
+            DS.Combat.RecordOpenWorldKill(info)
+        end
     elseif not isDead then
         info.wasAlive = true
     end
@@ -421,14 +469,37 @@ end
 -- Open-World Death Detection -> Ally Slain + Automatic 48h Vendetta
 -- ============================================================================
 
-local function FindMostRecentAttacker()
+local function FindMostRecentEngagedVictim()
     local now = DS.Now()
     local best, bestTime = nil, 0
     for _, info in pairs(recentEnemies) do
-        local t = math.max(info.engagedAt or 0, info.lastSeen or 0)
-        if (now - t) <= 20 and t > bestTime then
+        local t = info.engagedAt or 0
+        if t > 0 and (now - t) <= 15 and not WasTeammateKill(info) and t > bestTime then
             best = info
             bestTime = t
+        end
+    end
+    return best
+end
+
+local function FindMostRecentAttackerForDeath()
+    local now = DS.Now()
+    local best, bestTime = nil, 0
+    for _, info in pairs(recentEnemies) do
+        local t = math.max(info.engagedAt or 0, info.targetedMeAt or 0)
+        if t > 0 and (now - t) <= 20 and t > bestTime then
+            best = info
+            bestTime = t
+        end
+    end
+    if not best and DS.Combat.GetGroupMode() == "SOLO" then
+        -- Solo-only fallback for instant stealth one-shots where victim didn't get to target attacker back
+        for _, info in pairs(recentEnemies) do
+            local t = info.lastSeen or 0
+            if t > 0 and (now - t) <= 8 and t > bestTime then
+                best = info
+                bestTime = t
+            end
         end
     end
     return best
@@ -666,6 +737,35 @@ end
 -- WoW Forever 16001 Safe Event Listener (NO COMBAT_LOG_EVENT_UNFILTERED)
 -- ============================================================================
 
+local function ResolveEnemyByGUID(targetGUID)
+    if not targetGUID or targetGUID == "" then return nil end
+    local cached = DS.Combat.GetCachedEnemyInfo(targetGUID)
+    if cached then
+        return {
+            name = cached.name,
+            guid = cached.guid,
+            class = cached.class,
+            race = cached.race,
+            level = cached.level,
+            isTrivial = cached.isTrivial,
+            engagedAt = (recentEnemies[cached.name] and recentEnemies[cached.name].engagedAt) or 0,
+        }
+    end
+    local probes = { "target", "mouseover" }
+    for i = 1, 20 do probes[#probes + 1] = "nameplate" .. i end
+    for i = 1, 4 do probes[#probes + 1] = "party" .. i .. "target" end
+    for i = 1, #probes do
+        local u = probes[i]
+        if _G.UnitExists and DS.SafeBool(_G.UnitExists(u), false) then
+            local ug = _G.UnitGUID and DS.SafeStr(_G.UnitGUID(u), "") or ""
+            if ug == targetGUID then
+                return DS.Combat.InspectUnit(u, false)
+            end
+        end
+    end
+    return nil
+end
+
 local combatFrame = _G.CreateFrame("Frame", "DreadSyndicateCombatFrame")
 combatFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
 combatFrame:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
@@ -673,6 +773,8 @@ combatFrame:RegisterEvent("NAME_PLATE_UNIT_ADDED")
 combatFrame:RegisterEvent("UNIT_TARGET")
 combatFrame:RegisterEvent("UNIT_HEALTH")
 combatFrame:RegisterEvent("UNIT_FLAGS")
+combatFrame:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+combatFrame:RegisterEvent("PLAYER_ENTER_COMBAT")
 combatFrame:RegisterEvent("PARTY_KILL")
 combatFrame:RegisterEvent("PLAYER_PVP_KILLS_CHANGED")
 combatFrame:RegisterEvent("CHAT_MSG_COMBAT_HONOR_GAIN")
@@ -692,16 +794,25 @@ combatFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         end
     elseif event == "PLAYER_REGEN_DISABLED" then
         inCombat = true
-        DS.Combat.InspectUnit("target", true)
+        DS.Combat.InspectUnit("target", (DS.Now() - lastPlayerActionAt) <= 6)
     elseif event == "PLAYER_REGEN_ENABLED" then
         inCombat = false
+    elseif event == "PLAYER_ENTER_COMBAT" then
+        lastPlayerActionAt = DS.Now()
+        DS.Combat.InspectUnit("target", true)
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+        local unit = DS.SafeStr(arg1, "")
+        if unit == "player" or unit == "pet" then
+            lastPlayerActionAt = DS.Now()
+            DS.Combat.InspectUnit("target", true)
+        end
     elseif event == "DUEL_REQUESTED" or event == "DUEL_INBOUNDS" then
         DS.player.inDuel = true
     elseif event == "DUEL_FINISHED" then
         DS.player.inDuel = false
         duelGraceUntil = DS.Now() + 5
     elseif event == "PLAYER_TARGET_CHANGED" then
-        DS.Combat.InspectUnit("target", inCombat)
+        DS.Combat.InspectUnit("target", inCombat and ((DS.Now() - lastPlayerActionAt) <= 6))
     elseif event == "UPDATE_MOUSEOVER_UNIT" then
         DS.Combat.InspectUnit("mouseover", false)
     elseif event == "NAME_PLATE_UNIT_ADDED" then
@@ -710,39 +821,64 @@ combatFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
     elseif event == "UNIT_TARGET" then
         local unit = DS.SafeStr(arg1, "")
         if unit ~= "" then
-            DS.Combat.InspectUnit(unit, inCombat)
-            DS.Combat.InspectUnit(unit .. "target", inCombat)
+            -- Never pass markEngaged=true on party1target / raidNtarget / nameplates!
+            DS.Combat.InspectUnit(unit, false)
+            DS.Combat.InspectUnit(unit .. "target", false)
         end
     elseif event == "UNIT_HEALTH" or event == "UNIT_FLAGS" then
         local unit = DS.SafeStr(arg1, "")
-        if unit == "target" or unit == "mouseover" or unit:sub(1, 9) == "nameplate" then
-            DS.Combat.InspectUnit(unit, inCombat)
+        if unit == "target" then
+            DS.Combat.InspectUnit("target", inCombat and ((DS.Now() - lastPlayerActionAt) <= 6))
+        elseif unit == "mouseover" or unit:sub(1, 9) == "nameplate" then
+            DS.Combat.InspectUnit(unit, false)
         end
     elseif event == "PARTY_KILL" then
         if not DS.Combat.IsOpenWorld() or DS.Combat.IsInDuel() then return end
         local attackerGUID = DS.SafeStr(arg1, "")
         local targetGUID = DS.SafeStr(arg2, "")
         if attackerGUID == "" or targetGUID == "" then return end
+
+        local now = DS.Now()
         local myGUID = _G.UnitGUID and DS.SafeStr(_G.UnitGUID("player"), "") or ""
-        if myGUID ~= "" and attackerGUID ~= myGUID then return end
-        local cached = DS.Combat.GetCachedEnemyInfo(targetGUID)
-        if not cached then
-            -- Fallback: check live target/mouseover/nameplates for matching GUID
-            local probes = { "target", "mouseover" }
-            for i = 1, 20 do probes[#probes + 1] = "nameplate" .. i end
-            for i = 1, #probes do
-                local u = probes[i]
-                if _G.UnitExists and DS.SafeBool(_G.UnitExists(u), false) then
-                    local ug = _G.UnitGUID and DS.SafeStr(_G.UnitGUID(u), "") or ""
-                    if ug == targetGUID then
-                        cached = DS.Combat.InspectUnit(u, true)
-                        break
-                    end
+        local petGUID = _G.UnitGUID and DS.SafeStr(_G.UnitGUID("pet"), "") or ""
+        local isMyKill = (myGUID ~= "" and attackerGUID == myGUID)
+            or (petGUID ~= "" and attackerGUID == petGUID)
+        local isTeammateKill = (not isMyKill) and (IsGroupTeammateGUID(attackerGUID) or (myGUID ~= "" and attackerGUID ~= myGUID))
+
+        local cached = ResolveEnemyByGUID(targetGUID)
+
+        if isTeammateKill then
+            -- A party/raid member landed the killing blow — NEVER claim it as our own kill or broadcast a guild banner!
+            teammateKilledGUID[targetGUID] = now
+            if cached and cached.name and cached.name ~= "" then
+                teammateKilledName[DS.NormalizeName(cached.name):lower()] = now
+            end
+            -- Reaper Healer Duo Trial exception: silently credit active Healer assist in a 2-man Duo without claiming the kill
+            local groupMode = DS.Combat.GetGroupMode()
+            if groupMode == "DUO" and inCombat and (now - lastPlayerActionAt) <= 12
+                and DS.char and DS.char.trialBranch == "HEALER" and cached and DS.Trials and DS.Trials.OnWorldKill then
+                local vName = DS.NormalizeName(cached.name or "")
+                local vLevel = DS.SafeNum(cached.level, DS.player.level)
+                local lastFarm = (DS.db and DS.db.antiFarm and DS.db.antiFarm[vName]) or 0
+                local validAssist = (vName ~= "") and (not cached.isTrivial)
+                    and ((vLevel == 0) or (vLevel >= (DS.player.level - 2)))
+                    and ((now - lastFarm) >= 86400)
+                if validAssist and DS.db and DS.db.antiFarm then
+                    DS.db.antiFarm[vName] = now
+                    DS.Trials.OnWorldKill({
+                        valid = true,
+                        killType = "SQUAD",
+                        groupMode = "DUO",
+                        victimLevel = vLevel,
+                    })
                 end
             end
+            return
         end
+
+        if not isMyKill then return end
         if cached then
-            DS.Combat.RecordOpenWorldKill(cached, nil, (DS.Now() - lastHonorGainAt) <= 5)
+            DS.Combat.RecordOpenWorldKill(cached, nil, (now - lastHonorGainAt) <= 5)
         end
     elseif event == "PLAYER_PVP_KILLS_CHANGED" then
         if not DS.Combat.IsOpenWorld() or DS.Combat.IsInDuel() then return end
@@ -750,16 +886,20 @@ combatFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         if hk > lastLifetimeHK then
             lastLifetimeHK = hk
             lastHonorGainAt = DS.Now()
-            -- Retroactively confirm honor on a kill recorded within the last 5 seconds
+            -- Retroactively confirm honor on a kill WE already landed within the last 5 seconds
             if DS.db and DS.db.bloodLedger and DS.db.bloodLedger[1] then
                 local top = DS.db.bloodLedger[1]
                 if DS.IsSamePlayer(top.killer, DS.player.name) and (lastHonorGainAt - (top.ts or 0)) <= 5 then
                     top.honorVerified = true
                 end
             end
-            local victim = FindMostRecentAttacker()
-            if victim then
-                DS.Combat.RecordOpenWorldKill(victim, nil, true)
+            -- CRITICAL: In a Party/Raid, WoW increments HKs for ALL nearby teammates even if they dealt 0 damage!
+            -- Never originate a kill from PLAYER_PVP_KILLS_CHANGED when grouped; require PARTY_KILL.
+            if DS.Combat.GetGroupMode() == "SOLO" then
+                local victim = FindMostRecentEngagedVictim()
+                if victim then
+                    DS.Combat.RecordOpenWorldKill(victim, nil, true)
+                end
             end
         end
     elseif event == "CHAT_MSG_COMBAT_HONOR_GAIN" then
@@ -771,6 +911,17 @@ combatFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         if vName then
             lastHonorGainAt = DS.Now()
             vName = DS.NormalizeName(vName)
+            -- Retroactively confirm honor if PARTY_KILL just recorded our kill
+            if DS.db and DS.db.bloodLedger and DS.db.bloodLedger[1] then
+                local top = DS.db.bloodLedger[1]
+                if DS.IsSamePlayer(top.killer, DS.player.name) and (lastHonorGainAt - (top.ts or 0)) <= 5 then
+                    top.honorVerified = true
+                end
+            end
+            -- CRITICAL: In a Party/Raid, WoW sends CHAT_MSG_COMBAT_HONOR_GAIN to ALL nearby party members
+            -- whenever ANY party member gets a kill! Only use Honor chat as a kill fallback when SOLO.
+            if DS.Combat.GetGroupMode() ~= "SOLO" then return end
+
             local cached = recentEnemies[vName]
             if not cached then
                 for k, info in pairs(recentEnemies) do
@@ -784,11 +935,13 @@ combatFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
                 end
             end
             cached = cached or { name = vName, class = "", race = "", level = DS.player.level }
-            DS.Combat.RecordOpenWorldKill(cached, nil, true)
+            if not WasTeammateKill(cached) then
+                DS.Combat.RecordOpenWorldKill(cached, nil, true)
+            end
         end
     elseif event == "PLAYER_DEAD" then
         if not DS.Combat.IsOpenWorld() or DS.Combat.IsInDuel() then return end
-        local attacker = FindMostRecentAttacker()
+        local attacker = FindMostRecentAttackerForDeath()
         if attacker then
             DS.Combat.RecordOpenWorldDeath(attacker)
         end
